@@ -2,6 +2,7 @@
   "cli": { "version": ">= 5.0.0" },
   "build": {
     "production": {
+      "environment": "production",
       "android": {
         "buildType": "app-bundle"
       }
