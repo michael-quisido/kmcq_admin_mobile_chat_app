@@ -199,7 +199,7 @@ export default function NotificationSoundScreen() {
         token ? "Push enabled" : "Push not enabled",
         token
           ? "This device can now receive LiveChat alerts."
-          : "Could not register this device. Expo Go on Android cannot receive remote push; use a development build.",
+          : "Could not register this device. Check notification permissions, network connection, and Firebase configuration.",
       );
     } finally {
       setPushBusy(false);
