@@ -70,6 +70,19 @@ describe("cache entries", () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(readCached<string[]>("livechat:agents")?.value).toEqual(["new agent"]);
   });
+
+  it("stops notifying a listener after unsubscribe", () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeCached("livechat:agents", listener);
+
+    setCached("livechat:agents", "first", 1_000);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    setCached("livechat:agents", "second", 1_000);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("fetchCached", () => {
@@ -127,5 +140,83 @@ describe("fetchCached", () => {
 
     await expect(request).resolves.toBe("late");
     expect(readCached("livechat:agents")).toBeUndefined();
+  });
+
+  it("keeps a local write made during an in-flight fetch", async () => {
+    let resolveRequest!: (value: string) => void;
+    const request = fetchCached(
+      "livechat:agents",
+      () =>
+        new Promise<string>((resolve) => {
+          resolveRequest = resolve;
+        }),
+      { ttlMs: 1_000 },
+    );
+
+    setCached("livechat:agents", "local", 1_000);
+    resolveRequest("network");
+
+    await expect(request).resolves.toBe("network");
+    expect(readCached("livechat:agents")?.value).toBe("local");
+  });
+
+  it("suppresses an in-flight write after invalidation and allows a new fetch", async () => {
+    let resolveFirst!: (value: string) => void;
+    const firstRequest = fetchCached(
+      "livechat:agents",
+      () =>
+        new Promise<string>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      { ttlMs: 1_000 },
+    );
+
+    invalidateCached("livechat:agents");
+    resolveFirst("stale");
+
+    await expect(firstRequest).resolves.toBe("stale");
+    expect(readCached("livechat:agents")).toBeUndefined();
+
+    const fetcher = jest.fn(async () => "fresh");
+    await expect(fetchCached("livechat:agents", fetcher, { ttlMs: 1_000 })).resolves.toBe(
+      "fresh",
+    );
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(readCached("livechat:agents")?.value).toBe("fresh");
+  });
+
+  it("refetches a stale cached entry", async () => {
+    setCached("livechat:agents", "old", 1_000);
+    jest.setSystemTime(Date.now() + 1_001);
+
+    const fetcher = jest.fn(async () => "new");
+
+    await expect(fetchCached("livechat:agents", fetcher, { ttlMs: 1_000 })).resolves.toBe(
+      "new",
+    );
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(readCached("livechat:agents")?.value).toBe("new");
+  });
+
+  it("caches nothing when the fetcher rejects and retries on the next fetch", async () => {
+    const failing = jest.fn(async () => {
+      throw new Error("network");
+    });
+
+    await expect(fetchCached("livechat:agents", failing, { ttlMs: 1_000 })).rejects.toThrow(
+      "network",
+    );
+    expect(readCached("livechat:agents")).toBeUndefined();
+
+    const retry = jest.fn(async () => "recovered");
+
+    await expect(fetchCached("livechat:agents", retry, { ttlMs: 1_000 })).resolves.toBe(
+      "recovered",
+    );
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(readCached("livechat:agents")?.value).toBe("recovered");
   });
 });

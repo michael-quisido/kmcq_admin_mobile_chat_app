@@ -41,6 +41,7 @@ export function readCached<T>(key: string): CacheSnapshot<T> | undefined {
 }
 
 export function setCached<T>(key: string, value: T, ttlMs: number): void {
+  bumpVersion(key);
   entries.set(key, { value, updatedAt: Date.now(), ttlMs });
   notify(key);
 }
