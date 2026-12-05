@@ -28,9 +28,9 @@ describe("optimistic reply helpers", () => {
   });
 
   it("replaces a pending message with the saved server message", () => {
-    expect(reconcileOptimisticReply([saved, pending], -1, saved)).toEqual([
+    expect(reconcileOptimisticReply([saved, pending], -1, { ...saved, id: 11 })).toEqual([
       saved,
-      { ...saved, pending: false },
+      { ...saved, id: 11, pending: false },
     ]);
   });
 
@@ -40,5 +40,26 @@ describe("optimistic reply helpers", () => {
 
   it("keeps pending messages when a background refresh merges server data", () => {
     expect(mergeServerMessages([saved], [pending])).toEqual([saved, pending]);
+  });
+
+  it("reconciles when the temporary id is absent by appending the saved message", () => {
+    expect(reconcileOptimisticReply([saved], -1, { ...saved, id: 11 })).toEqual([
+      saved,
+      { ...saved, id: 11, pending: false },
+    ]);
+  });
+
+  it("reconciles when the temporary id is absent and saved id already exists leaves the list unchanged", () => {
+    const existing = [saved];
+    expect(reconcileOptimisticReply(existing, -1, saved)).toBe(existing);
+  });
+
+  it("reconciles when the temporary id is present and saved id already exists removes the temporary message without duplicating", () => {
+    expect(reconcileOptimisticReply([saved, pending], -1, saved)).toEqual([saved]);
+  });
+
+  it("rolls back when the temporary id is absent leaves the list unchanged", () => {
+    const existing = [saved];
+    expect(rollbackOptimisticReply(existing, -1)).toBe(existing);
   });
 });
