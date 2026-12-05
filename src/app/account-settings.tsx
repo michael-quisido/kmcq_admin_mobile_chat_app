@@ -22,7 +22,7 @@ import { fetchLivechatAuth, type AuthMeResponse } from "../lib/livechat/auth";
 export default function AccountSettingsScreen() {
   const cachedAccount = readCached<AuthMeResponse>(CACHE_KEYS.account)?.value;
   const [user, setUser] = useState<any>(cachedAccount?.user ?? null);
-  const [username, setUsername] = useState(cachedAccount?.user.username ?? "");
+  const [username, setUsername] = useState(cachedAccount?.user?.username ?? "");
   
   // Email change
   const [currentPasswordEmail, setCurrentPasswordEmail] = useState("");
@@ -61,10 +61,11 @@ export default function AccountSettingsScreen() {
 
   useEffect(() => {
     if (!error) return;
+    if (data?.user) return;
     Alert.alert("Error", "Failed to fetch user");
     if (router.canGoBack()) router.back();
     else router.replace("/");
-  }, [error]);
+  }, [data, error]);
 
   const requestEmailChange = async () => {
     if (!currentPasswordEmail || !newEmail) {
@@ -94,7 +95,7 @@ export default function AccountSettingsScreen() {
     setEmailLoading(true);
     try {
       const res = await api.post("/api/mobile/livechat/auth/verify-email-change", { code: emailCode });
-      setUser({ ...user, email: res.data.email });
+      setUser((prev: any) => ({ ...prev, email: res.data.email }));
       invalidateCached(CACHE_KEYS.account);
       invalidateCached(CACHE_KEYS.auth);
       void refresh();
@@ -176,7 +177,7 @@ export default function AccountSettingsScreen() {
         username,
         currentPassword: currentPasswordUsername,
       });
-      setUser({ ...user, username: res.data.username });
+      setUser((prev: any) => ({ ...prev, username: res.data.username }));
       setUsernameDirty(false);
       invalidateCached(CACHE_KEYS.account);
       invalidateCached(CACHE_KEYS.auth);
