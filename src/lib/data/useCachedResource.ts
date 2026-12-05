@@ -18,18 +18,27 @@ export function useCachedResource<T>(
   { ttlMs, enabled = true, initialData }: UseCachedResourceOptions<T>,
 ): CachedResourceState<T> & { refresh: () => Promise<void> } {
   const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
   const initialDataRef = useRef(initialData);
-  initialDataRef.current = initialData;
   const activeKeyRef = useRef(key);
-  activeKeyRef.current = key;
   const activeEnabledRef = useRef(enabled);
-  activeEnabledRef.current = enabled;
   const mountedRef = useRef(true);
   const requestVersionRef = useRef(0);
   const [state, setState] = useState<CachedResourceState<T>>(() =>
     createCachedResourceState(readCached<T>(key), enabled, initialData),
   );
+
+  useEffect(() => {
+    fetcherRef.current = fetcher;
+  }, [fetcher]);
+
+  useEffect(() => {
+    activeKeyRef.current = key;
+    activeEnabledRef.current = enabled;
+  }, [enabled, key]);
+
+  useEffect(() => {
+    initialDataRef.current = initialData;
+  }, [initialData]);
 
   useEffect(() => {
     mountedRef.current = true;
