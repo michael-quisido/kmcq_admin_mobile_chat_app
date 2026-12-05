@@ -14,41 +14,57 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import api from "../lib/api";
+import { invalidateCached, readCached } from "../lib/data/cache";
+import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
+import { useCachedResource } from "../lib/data/useCachedResource";
+
+interface SettingsData {
+  adminEmail?: string;
+  retentionDays?: number;
+  staleMinutes?: number;
+  telegramChatId?: string;
+  telegramConfigured?: boolean;
+}
 
 export default function SettingsScreen() {
-  const [adminEmail, setAdminEmail] = useState("");
-  const [retentionDays, setRetentionDays] = useState("30");
-  const [staleMinutes, setStaleMinutes] = useState("10");
-  const [telegramChatId, setTelegramChatId] = useState("");
-  const [savedTelegramChatId, setSavedTelegramChatId] = useState("");
-  const [telegramConfigured, setTelegramConfigured] = useState(true);
-  const [loading, setLoading] = useState(true);
+  const cachedSettings = readCached<SettingsData>(CACHE_KEYS.settings)?.value;
+  const [adminEmail, setAdminEmail] = useState(cachedSettings?.adminEmail ?? "");
+  const [retentionDays, setRetentionDays] = useState(String(cachedSettings?.retentionDays ?? 30));
+  const [staleMinutes, setStaleMinutes] = useState(String(cachedSettings?.staleMinutes ?? 10));
+  const [telegramChatId, setTelegramChatId] = useState(cachedSettings?.telegramChatId ?? "");
+  const [savedTelegramChatId, setSavedTelegramChatId] = useState(cachedSettings?.telegramChatId ?? "");
+  const [telegramConfigured, setTelegramConfigured] = useState(cachedSettings?.telegramConfigured ?? true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
   const chatIdUnsaved = telegramChatId.trim() !== savedTelegramChatId.trim();
   const canTest = !testing && !chatIdUnsaved && savedTelegramChatId !== "" && telegramConfigured;
 
-  const fetchSettings = async () => {
-    try {
+  const { data, isLoading, isRefreshing, error, refresh } = useCachedResource<SettingsData>(
+    CACHE_KEYS.settings,
+    async () => {
       const response = await api.get("/api/mobile/livechat/settings");
-      const data = response.data;
+      return response.data as SettingsData;
+    },
+    { ttlMs: CACHE_TTL.settings },
+  );
+
+  const [syncedData, setSyncedData] = useState<SettingsData | undefined>(data);
+  if (data !== syncedData) {
+    setSyncedData(data);
+    if (data) {
       setAdminEmail(data.adminEmail || "");
       setRetentionDays(String(data.retentionDays || 30));
       setStaleMinutes(String(data.staleMinutes || 10));
       setTelegramChatId(data.telegramChatId || "");
       setSavedTelegramChatId(data.telegramChatId || "");
       setTelegramConfigured(data.telegramConfigured ?? true);
-    } catch (error: any) {
-      Alert.alert("Error", error.response?.data?.error || "Failed to fetch settings");
-    } finally {
-      setLoading(false);
     }
-  };
+  }
 
   useEffect(() => {
-    fetchSettings();
-  }, []);
+    if (error) Alert.alert("Error", "Failed to fetch settings");
+  }, [error]);
 
   const save = async () => {
     setSaving(true);
@@ -61,6 +77,8 @@ export default function SettingsScreen() {
       });
       setSavedTelegramChatId(response.data.telegramChatId || "");
       setTelegramConfigured(response.data.telegramConfigured ?? true);
+      invalidateCached(CACHE_KEYS.settings);
+      void refresh();
       Alert.alert("Success", "Settings saved successfully");
     } catch (error: any) {
       Alert.alert("Error", error.response?.data?.error || "Failed to save settings");
@@ -81,7 +99,7 @@ export default function SettingsScreen() {
     }
   };
 
-  if (loading) {
+  if (isLoading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#2563eb" />
@@ -96,7 +114,11 @@ export default function SettingsScreen() {
           <Text style={styles.backText}>←</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>LiveChat Settings</Text>
-        <View style={styles.headerButton} />
+        {isRefreshing ? (
+          <ActivityIndicator size="small" color="#fff" />
+        ) : (
+          <View style={styles.headerButton} />
+        )}
       </View>
 
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
