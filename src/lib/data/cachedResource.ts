@@ -19,7 +19,7 @@ export function createCachedResourceState<T>(
   enabled: boolean,
   initialData?: T,
 ): CachedResourceState<T> {
-  const data = snapshot?.value ?? initialData;
+  const data = snapshot ? snapshot.value : initialData;
 
   return {
     data,
@@ -41,7 +41,7 @@ export function cachedResourceReducer<T>(
       return {
         ...state,
         isLoading: action.enabled && state.data === undefined,
-        isRefreshing: state.data !== undefined,
+        isRefreshing: action.enabled && state.data !== undefined,
         error: false,
       };
     case "success":

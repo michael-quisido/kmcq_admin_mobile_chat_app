@@ -50,4 +50,61 @@ describe("cached resource state", () => {
     expect(success.error).toBe(false);
     expect(success.isRefreshing).toBe(false);
   });
+
+  it("reset replaces prior data from a new snapshot and updates updatedAt", () => {
+    const state = createCachedResourceState(undefined, true, "old");
+    const reset = cachedResourceReducer(state, {
+      type: "reset",
+      snapshot: { value: "fresh", updatedAt: 300, stale: false },
+      enabled: true,
+    });
+
+    expect(reset.data).toBe("fresh");
+    expect(reset.updatedAt).toBe(300);
+  });
+
+  it("starts loading on refresh when enabled without data", () => {
+    const state = createCachedResourceState<string>(undefined, true);
+    const refreshing = cachedResourceReducer(state, { type: "refreshStart", enabled: true });
+
+    expect(refreshing.isLoading).toBe(true);
+    expect(refreshing.isRefreshing).toBe(false);
+  });
+
+  it("does not refresh when disabled even with data", () => {
+    const state = createCachedResourceState(undefined, false, "cached");
+    const refreshing = cachedResourceReducer(state, { type: "refreshStart", enabled: false });
+
+    expect(refreshing.isRefreshing).toBe(false);
+    expect(refreshing.isLoading).toBe(false);
+  });
+
+  it("keeps data undefined when there is no data at error", () => {
+    const state = createCachedResourceState<string>(undefined, true);
+    const failed = cachedResourceReducer(state, { type: "error" });
+
+    expect(failed.data).toBeUndefined();
+    expect(failed.error).toBe(true);
+  });
+
+  it("cancels an in-flight refresh on error while preserving data", () => {
+    const state = createCachedResourceState(undefined, true, "cached");
+    const refreshing = cachedResourceReducer(state, { type: "refreshStart", enabled: true });
+    const failed = cachedResourceReducer(refreshing, { type: "error" });
+
+    expect(failed.data).toBe("cached");
+    expect(failed.error).toBe(true);
+    expect(failed.isRefreshing).toBe(false);
+  });
+
+  it("preserves a cached null instead of falling back to initialData", () => {
+    const state = createCachedResourceState<number | null>(
+      { value: null, updatedAt: 100, stale: false },
+      true,
+      42,
+    );
+
+    expect(state.data).toBeNull();
+    expect(state.updatedAt).toBe(100);
+  });
 });
