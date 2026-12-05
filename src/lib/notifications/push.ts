@@ -20,17 +20,27 @@ import type { NotificationPermission, PushTestResult } from "./push.types";
 
 const PUSH_TOKEN_KEY = "kmcq_expo_push_token";
 
+let authEpoch = 0;
 let pushAuthEnabled = false;
 let pushAuthRejected = false;
 let registrationInFlight: Promise<string | null> | null = null;
 let registeredToken: string | null = null;
 
 export function setPushAuthEnabled(enabled: boolean): void {
+  if (pushAuthEnabled !== enabled) {
+    authEpoch += 1;
+    registrationInFlight = null;
+  }
   pushAuthEnabled = enabled;
-  if (enabled) pushAuthRejected = false;
+  if (enabled) {
+    pushAuthRejected = false;
+  } else {
+    registeredToken = null;
+  }
 }
 
 export function __resetPushRegistrationStateForTests(): void {
+  authEpoch = 0;
   pushAuthEnabled = false;
   pushAuthRejected = false;
   registrationInFlight = null;
@@ -86,14 +96,16 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 function registerDeviceToken(): Promise<string | null> {
   if (registrationInFlight) return registrationInFlight;
 
-  registrationInFlight = performDeviceTokenRegistration().finally(() => {
-    registrationInFlight = null;
+  const registrationEpoch = authEpoch;
+  const promise = performDeviceTokenRegistration(registrationEpoch).finally(() => {
+    if (registrationInFlight === promise) registrationInFlight = null;
   });
 
-  return registrationInFlight;
+  registrationInFlight = promise;
+  return promise;
 }
 
-async function performDeviceTokenRegistration(): Promise<string | null> {
+async function performDeviceTokenRegistration(registrationEpoch: number): Promise<string | null> {
   try {
     if (!Device.isDevice) return null;
     if (!pushAuthEnabled || pushAuthRejected) return null;
@@ -113,19 +125,30 @@ async function performDeviceTokenRegistration(): Promise<string | null> {
       token = expoToken.data;
     }
 
+    if (registrationEpoch !== authEpoch || !pushAuthEnabled) return null;
     if (registeredToken === token) return token;
     if (!pushAuthEnabled || pushAuthRejected) return null;
+    if (registrationEpoch !== authEpoch || !pushAuthEnabled) return null;
 
     try {
       await api.post("/api/mobile/livechat/push/register", {
         token,
         platform: Platform.OS === "android" ? "android" : "ios",
       });
+      if (registrationEpoch !== authEpoch || !pushAuthEnabled) return null;
       await SecureStore.setItemAsync(PUSH_TOKEN_KEY, token);
+      if (registrationEpoch !== authEpoch || !pushAuthEnabled) {
+        try {
+          await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
+        } catch {
+          // Best effort cleanup for a stale session.
+        }
+        return null;
+      }
       registeredToken = token;
     } catch (err: any) {
       const status = err?.response?.status;
-      if (status === 401 || status === 403) {
+      if ((status === 401 || status === 403) && registrationEpoch === authEpoch) {
         pushAuthRejected = true;
         setPushAuthEnabled(false);
       }
@@ -153,7 +176,6 @@ export async function registerForPushIfPermitted(): Promise<string | null> {
 
 export async function unregisterForPushNotifications(explicitToken?: string): Promise<void> {
   setPushAuthEnabled(false);
-  registeredToken = null;
   pushAuthRejected = false;
   try {
     await clearAllLivechatBubbles();

@@ -277,6 +277,82 @@ describe("push registration deduplication", () => {
     await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
     expect(post).toHaveBeenCalledTimes(2);
   });
+
+  it("does not store a token after logout during an in-flight registration", async () => {
+    let resolvePost!: (value: { data: { ok: boolean } }) => void;
+    post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }) as never,
+    );
+
+    const pending = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await unregisterForPushNotifications();
+    setItem.mockClear();
+    post.mockClear();
+
+    resolvePost({ data: { ok: true } });
+    await expect(pending).resolves.toBeNull();
+    expect(setItem).not.toHaveBeenCalled();
+
+    setPushAuthEnabled(true);
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-registers the same token after disable and re-enable", async () => {
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    post.mockClear();
+
+    setPushAuthEnabled(false);
+    setPushAuthEnabled(true);
+
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith("/api/mobile/livechat/push/register", {
+      token: "ExponentPushToken[unit]",
+      platform: "ios",
+    });
+  });
+
+  it("ignores a stale 401 from a previous auth session", async () => {
+    let rejectOld!: (reason?: unknown) => void;
+    let resolveNew!: (value: { data: { ok: boolean } }) => void;
+    post
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOld = reject;
+          }) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNew = resolve;
+          }) as never,
+      );
+
+    const oldRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    setPushAuthEnabled(false);
+    setPushAuthEnabled(true);
+    const newRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    rejectOld({ response: { status: 401 } });
+    await expect(oldRegistration).resolves.toBeNull();
+
+    resolveNew({ data: { ok: true } });
+    await expect(newRegistration).resolves.toBe("ExponentPushToken[unit]");
+
+    post.mockClear();
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).not.toHaveBeenCalled();
+  });
 });
 
 describe("unregisterForPushNotifications", () => {
