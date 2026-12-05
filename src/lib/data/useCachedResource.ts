@@ -21,6 +21,10 @@ export function useCachedResource<T>(
   fetcherRef.current = fetcher;
   const initialDataRef = useRef(initialData);
   initialDataRef.current = initialData;
+  const activeKeyRef = useRef(key);
+  activeKeyRef.current = key;
+  const activeEnabledRef = useRef(enabled);
+  activeEnabledRef.current = enabled;
   const mountedRef = useRef(true);
   const requestVersionRef = useRef(0);
   const [state, setState] = useState<CachedResourceState<T>>(() =>
@@ -36,7 +40,7 @@ export function useCachedResource<T>(
 
   const refresh = useCallback(
     async (force = true) => {
-      if (!enabled) return;
+      if (!enabled || activeKeyRef.current !== key || activeEnabledRef.current !== enabled) return;
 
       const requestVersion = ++requestVersionRef.current;
 
