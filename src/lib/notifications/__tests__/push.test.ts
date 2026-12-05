@@ -53,6 +53,7 @@ import {
 } from "../livechatBubbles";
 import { consumePendingConversationId } from "../pendingConversation";
 import {
+  __resetPushRegistrationStateForTests,
   configureNotifications,
   getNotificationPermission,
   handleLivechatDeepLink,
@@ -84,6 +85,7 @@ const constants = Constants as unknown as { expoConfig: unknown; easConfig: unkn
 
 beforeEach(() => {
   jest.clearAllMocks();
+  __resetPushRegistrationStateForTests();
   setPushAuthEnabled(true);
   consumePendingConversationId();
   constants.expoConfig = { extra: { eas: { projectId: "test-project-id" } } };
@@ -224,6 +226,56 @@ describe("registerForPushIfPermitted", () => {
     await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
     expect(requestPermissions).not.toHaveBeenCalled();
     expect(getToken).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("push registration deduplication", () => {
+  it("shares one registration request for concurrent callers", async () => {
+    let resolvePost!: (value: { data: { ok: boolean } }) => void;
+    post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }) as never,
+    );
+
+    const first = registerForPushIfPermitted();
+    const second = registerForPushIfPermitted();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(post).toHaveBeenCalledTimes(1);
+    resolvePost({ data: { ok: true } });
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      "ExponentPushToken[unit]",
+      "ExponentPushToken[unit]",
+    ]);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips registering the same token twice", async () => {
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    post.mockClear();
+    getToken.mockClear();
+
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("stops retrying after 401 until auth is enabled again", async () => {
+    post.mockRejectedValueOnce({ response: { status: 401 } });
+
+    await expect(registerForPushIfPermitted()).resolves.toBeNull();
+    await expect(registerForPushIfPermitted()).resolves.toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+
+    setPushAuthEnabled(true);
+
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(2);
   });
 });
 
