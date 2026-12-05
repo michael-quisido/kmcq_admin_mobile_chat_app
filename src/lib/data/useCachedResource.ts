@@ -19,7 +19,10 @@ export function useCachedResource<T>(
 ): CachedResourceState<T> & { refresh: () => Promise<void> } {
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
+  const initialDataRef = useRef(initialData);
+  initialDataRef.current = initialData;
   const mountedRef = useRef(true);
+  const requestVersionRef = useRef(0);
   const [state, setState] = useState<CachedResourceState<T>>(() =>
     createCachedResourceState(readCached<T>(key), enabled, initialData),
   );
@@ -35,11 +38,13 @@ export function useCachedResource<T>(
     async (force = true) => {
       if (!enabled) return;
 
+      const requestVersion = ++requestVersionRef.current;
+
       setState((current) => cachedResourceReducer(current, { type: "refreshStart", enabled }));
 
       try {
         const fetched = await fetchCached(key, fetcherRef.current, { ttlMs, force });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return;
 
         const snapshot = readCached<T>(key);
         setState((current) =>
@@ -50,7 +55,7 @@ export function useCachedResource<T>(
           }),
         );
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || requestVersion !== requestVersionRef.current) return;
         setState((current) => cachedResourceReducer(current, { type: "error" }));
       }
     },
@@ -58,13 +63,14 @@ export function useCachedResource<T>(
   );
 
   useEffect(() => {
+    requestVersionRef.current += 1;
     const snapshot = readCached<T>(key);
     setState((current) =>
       cachedResourceReducer(current, {
         type: "reset",
         snapshot,
         enabled,
-        initialData,
+        initialData: initialDataRef.current,
       }),
     );
 
@@ -84,8 +90,11 @@ export function useCachedResource<T>(
       void refresh(false);
     }
 
-    return unsubscribe;
-  }, [enabled, initialData, key, refresh]);
+    return () => {
+      requestVersionRef.current += 1;
+      unsubscribe();
+    };
+  }, [enabled, key, refresh]);
 
   const refreshResource = useCallback(() => refresh(true), [refresh]);
 
