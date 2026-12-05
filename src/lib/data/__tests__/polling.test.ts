@@ -64,4 +64,51 @@ describe("createPollingLoop", () => {
 
     expect(task).toHaveBeenCalledTimes(1);
   });
+
+  it("stops scheduling when stopped while task is in flight", async () => {
+    let resolveTask!: (value: boolean) => void;
+    const task = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveTask = resolve;
+        }),
+    );
+
+    const loop = createPollingLoop(task, { intervalMs: 5_000, maxIntervalMs: 60_000 }, scheduler);
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(task).toHaveBeenCalledTimes(1);
+
+    loop.stop();
+    resolveTask(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(task).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats task rejection as failure and resets after success", async () => {
+    const task = jest
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(true);
+
+    const loop = createPollingLoop(task, { intervalMs: 5_000, maxIntervalMs: 60_000 }, scheduler);
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(task).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(task).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(task).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(task).toHaveBeenCalledTimes(3);
+
+    loop.stop();
+  });
 });

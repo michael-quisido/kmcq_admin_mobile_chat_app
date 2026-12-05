@@ -13,7 +13,11 @@ export function usePolling(
   { intervalMs, maxIntervalMs = 60_000, enabled = true }: UsePollingOptions,
 ): void {
   const taskRef = useRef(task);
-  taskRef.current = task;
+
+  useEffect(() => {
+    taskRef.current = task;
+  }, [task]);
+
   const [appActive, setAppActive] = useState(AppState.currentState === "active");
 
   useEffect(() => {
