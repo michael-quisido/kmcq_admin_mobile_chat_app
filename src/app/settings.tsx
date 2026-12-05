@@ -36,6 +36,7 @@ export default function SettingsScreen() {
   const [telegramConfigured, setTelegramConfigured] = useState(cachedSettings?.telegramConfigured ?? true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [dirty, setDirty] = useState(false);
 
   const chatIdUnsaved = telegramChatId.trim() !== savedTelegramChatId.trim();
   const canTest = !testing && !chatIdUnsaved && savedTelegramChatId !== "" && telegramConfigured;
@@ -52,7 +53,7 @@ export default function SettingsScreen() {
   const [syncedData, setSyncedData] = useState<SettingsData | undefined>(data);
   if (data !== syncedData) {
     setSyncedData(data);
-    if (data) {
+    if (data && !dirty) {
       setAdminEmail(data.adminEmail || "");
       setRetentionDays(String(data.retentionDays || 30));
       setStaleMinutes(String(data.staleMinutes || 10));
@@ -77,6 +78,7 @@ export default function SettingsScreen() {
       });
       setSavedTelegramChatId(response.data.telegramChatId || "");
       setTelegramConfigured(response.data.telegramConfigured ?? true);
+      setDirty(false);
       invalidateCached(CACHE_KEYS.settings);
       void refresh();
       Alert.alert("Success", "Settings saved successfully");
@@ -115,7 +117,9 @@ export default function SettingsScreen() {
         </TouchableOpacity>
         <Text style={styles.headerTitle}>LiveChat Settings</Text>
         {isRefreshing ? (
-          <ActivityIndicator size="small" color="#fff" />
+          <View style={styles.headerButton}>
+            <ActivityIndicator size="small" color="#fff" />
+          </View>
         ) : (
           <View style={styles.headerButton} />
         )}
@@ -133,7 +137,10 @@ export default function SettingsScreen() {
             <TextInput
               style={styles.input}
               value={adminEmail}
-              onChangeText={setAdminEmail}
+              onChangeText={(text) => {
+                setDirty(true);
+                setAdminEmail(text);
+              }}
               placeholder="Email"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -144,7 +151,10 @@ export default function SettingsScreen() {
             <TextInput
               style={styles.input}
               value={retentionDays}
-              onChangeText={setRetentionDays}
+              onChangeText={(text) => {
+                setDirty(true);
+                setRetentionDays(text);
+              }}
               placeholder="30"
               keyboardType="number-pad"
             />
@@ -154,7 +164,10 @@ export default function SettingsScreen() {
             <TextInput
               style={styles.input}
               value={staleMinutes}
-              onChangeText={setStaleMinutes}
+              onChangeText={(text) => {
+                setDirty(true);
+                setStaleMinutes(text);
+              }}
               placeholder="10"
               keyboardType="number-pad"
             />
@@ -164,7 +177,10 @@ export default function SettingsScreen() {
             <TextInput
               style={styles.input}
               value={telegramChatId}
-              onChangeText={setTelegramChatId}
+              onChangeText={(text) => {
+                setDirty(true);
+                setTelegramChatId(text);
+              }}
               placeholder="Chat ID"
               keyboardType="numbers-and-punctuation"
             />
