@@ -3,6 +3,7 @@ import { router } from "expo-router";
 import { View, ActivityIndicator } from "react-native";
 import { clearAllCached } from "../lib/data/cache";
 import { checkLivechatAuth } from "../lib/livechat/auth";
+import { setPushAuthEnabled } from "../lib/notifications/push";
 import { routeAfterAuthentication } from "../lib/notifications/authRouting";
 
 export default function Index() {
@@ -12,12 +13,10 @@ export default function Index() {
     const checkAuth = async () => {
       try {
         await checkLivechatAuth();
-      } catch (error: any) {
+      } catch {
         if (cancelled) return;
-        const status = error?.response?.status;
-        if (status === 401 || status === 403) {
-          clearAllCached();
-        }
+        setPushAuthEnabled(false);
+        clearAllCached();
         router.replace("/login");
         return;
       }

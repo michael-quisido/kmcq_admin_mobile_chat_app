@@ -139,6 +139,8 @@ export default function LiveChatScreen() {
   const handledParamRef = useRef<string | null>(null);
   const conversationsVersionRef = useRef(0);
   const mountedRef = useRef(true);
+  const authenticatedRef = useRef(false);
+  const logoutStartedRef = useRef(false);
   const inFlightRef = useRef({ conversations: false, agents: false });
   const messagesInFlightRef = useRef<Set<number>>(new Set());
   const messageRequestTokenRef = useRef<Map<number, number>>(new Map());
@@ -175,19 +177,19 @@ export default function LiveChatScreen() {
   );
 
   const beginBackgroundLoad = () => {
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || logoutStartedRef.current) return;
     pendingLoadsRef.current += 1;
     setRefreshing(true);
   };
 
   const endBackgroundLoad = () => {
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || logoutStartedRef.current) return;
     pendingLoadsRef.current = Math.max(0, pendingLoadsRef.current - 1);
     if (pendingLoadsRef.current === 0) setRefreshing(false);
   };
 
   const updateConversations = (updater: (current: Conversation[]) => Conversation[]) => {
-    if (!mountedRef.current) return;
+    if (!canUseLivechat()) return;
     setConversations((current) => {
       const next = updater(current);
       setCached(CACHE_KEYS.conversations, next, CACHE_TTL.conversations);
@@ -195,24 +197,30 @@ export default function LiveChatScreen() {
     });
   };
 
+  const canUseLivechat = () =>
+    mountedRef.current && authenticatedRef.current && !logoutStartedRef.current;
+
   const handleAuthFailure = () => {
-    if (!mountedRef.current) return;
-    setAuthOk(false);
+    if (!mountedRef.current || logoutStartedRef.current) return;
+    logoutStartedRef.current = true;
+    authenticatedRef.current = false;
     setPushAuthEnabled(false);
     clearAllCached();
     router.replace("/login");
   };
 
-  const checkAuth = async () => {
+  const checkAuth = async (): Promise<boolean> => {
+    if (logoutStartedRef.current || !mountedRef.current) return false;
     try {
       await checkLivechatAuth();
-      if (!mountedRef.current) return false;
+      if (logoutStartedRef.current || !mountedRef.current) return false;
+      authenticatedRef.current = true;
       setAuthOk(true);
       setPushAuthEnabled(true);
       void registerForPushIfPermitted();
       return true;
     } catch (error: any) {
-      if (!mountedRef.current) return false;
+      if (logoutStartedRef.current || !mountedRef.current) return false;
       const status = error?.response?.status;
       if (status === 401 || status === 403) {
         handleAuthFailure();
@@ -221,14 +229,17 @@ export default function LiveChatScreen() {
 
       const cachedAuth = readCached(CACHE_KEYS.auth);
       if (cachedAuth) {
+        authenticatedRef.current = true;
         setAuthOk(true);
         setPushAuthEnabled(true);
         void registerForPushIfPermitted();
         return true;
       }
 
+      authenticatedRef.current = false;
       setAuthOk(false);
       setPushAuthEnabled(false);
+      clearAllCached();
       router.replace("/login");
       return false;
     }
@@ -236,17 +247,19 @@ export default function LiveChatScreen() {
 
   const loadAgents = async (): Promise<boolean> => {
     if (inFlightRef.current.agents) return true;
+    if (!canUseLivechat()) return false;
     inFlightRef.current.agents = true;
     beginBackgroundLoad();
 
     try {
       const res = await api.get("/api/mobile/livechat/agents");
-      if (!mountedRef.current) return false;
+      if (!canUseLivechat()) return false;
       const next = Array.isArray(res.data) ? res.data : [];
       setAgents(next);
       setCached(CACHE_KEYS.agents, next, CACHE_TTL.agents);
       return true;
     } catch (error: any) {
+      if (!canUseLivechat()) return false;
       const status = error?.response?.status;
       if (status === 401 || status === 403) handleAuthFailure();
       return false;
@@ -258,12 +271,13 @@ export default function LiveChatScreen() {
 
   const loadConversations = async (): Promise<boolean> => {
     if (inFlightRef.current.conversations) return true;
+    if (!canUseLivechat()) return false;
     inFlightRef.current.conversations = true;
     beginBackgroundLoad();
 
     try {
       const result = await fetchConversations();
-      if (!mountedRef.current) return false;
+      if (!canUseLivechat()) return false;
       if (result.status === "unauthorized") {
         handleAuthFailure();
         return false;
@@ -309,7 +323,7 @@ export default function LiveChatScreen() {
       conversationsVersionRef.current += 1;
       return true;
     } catch {
-      if (!mountedRef.current) return false;
+      if (!canUseLivechat()) return false;
       setConversationsError(true);
       return false;
     } finally {
@@ -320,6 +334,7 @@ export default function LiveChatScreen() {
 
   const loadMessages = async (conversationId: number): Promise<boolean> => {
     if (messagesInFlightRef.current.has(conversationId)) return true;
+    if (!canUseLivechat()) return false;
     messagesInFlightRef.current.add(conversationId);
     const requestToken = (messageRequestTokenRef.current.get(conversationId) ?? 0) + 1;
     messageRequestTokenRef.current.set(conversationId, requestToken);
@@ -328,7 +343,7 @@ export default function LiveChatScreen() {
 
     try {
       const res = await api.get(`/api/mobile/livechat/conversations/${conversationId}`);
-      if (!mountedRef.current) return false;
+      if (!canUseLivechat()) return false;
       const data = res.data as any;
 
       if (messageRequestTokenRef.current.get(conversationId) !== requestToken) {
@@ -347,6 +362,7 @@ export default function LiveChatScreen() {
         CACHE_TTL.messages,
       );
 
+      if (!canUseLivechat()) return false;
       if (isSelected) {
         setMessages((current) => mergeServerMessages(serverMessages, current));
       }
@@ -415,7 +431,7 @@ export default function LiveChatScreen() {
 
       return true;
     } catch (error: any) {
-      if (!mountedRef.current) return false;
+      if (!canUseLivechat()) return false;
       const status = error?.response?.status;
       if (status === 401 || status === 403) handleAuthFailure();
       return false;
@@ -534,6 +550,7 @@ export default function LiveChatScreen() {
     const body = newMessage.trim();
     const conversationId = selectedConversation;
     if (!body || !conversationId || sending || sendingRef.current) return;
+    if (!canUseLivechat()) return;
     if (agents.length === 0) {
       Alert.alert("Error", "No agents available");
       return;
@@ -584,13 +601,13 @@ export default function LiveChatScreen() {
       }
       const saved: Message = { id, body: savedBody, createdAt, sender, pending: false };
 
+      if (!canUseLivechat()) return;
       invalidateMessageLoad(conversationId);
       mutateCached<Message[]>(
         messageKey,
         (current) => reconcileOptimisticReply(current ?? [], temporaryId, saved),
         CACHE_TTL.messages,
       );
-      if (!mountedRef.current) return;
 
       if (selectedConversationRef.current === conversationId) {
         setMessages((current) => reconcileOptimisticReply(current, temporaryId, saved));
@@ -611,13 +628,13 @@ export default function LiveChatScreen() {
       );
       void loadConversations();
     } catch (error: any) {
+      if (!canUseLivechat()) return;
       invalidateMessageLoad(conversationId);
       mutateCached<Message[]>(
         messageKey,
         (current) => rollbackOptimisticReply(current ?? [], temporaryId),
         CACHE_TTL.messages,
       );
-      if (!mountedRef.current) return;
 
       if (selectedConversationRef.current === conversationId) {
         setMessages((current) => rollbackOptimisticReply(current, temporaryId));
@@ -626,26 +643,31 @@ export default function LiveChatScreen() {
       Alert.alert("Error", error.response?.data?.error || "Failed to send message");
     } finally {
       sendingRef.current = false;
-      if (mountedRef.current) {
+      if (mountedRef.current && !logoutStartedRef.current) {
         setSending(false);
       }
     }
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
+    if (logoutStartedRef.current) return;
+    logoutStartedRef.current = true;
+    authenticatedRef.current = false;
     setPushAuthEnabled(false);
-    try {
-      await unregisterForPushNotifications();
-    } catch {}
+    clearAllCached();
     clearPendingConversationId();
-    try {
-      await api.post("/api/mobile/livechat/auth/logout");
-      clearAllCached();
-      if (Platform.OS === "android") {
-        BackHandler.exitApp();
-      }
-    } catch (error: any) {
-      Alert.alert("Error", error.response?.data?.error || "Failed to log out");
+    setAuthOk(false);
+    setConversations([]);
+    setMessages([]);
+    setAgents([]);
+    setSelectedConversation(null);
+    setMenuVisible(false);
+    void unregisterForPushNotifications().catch(() => {});
+    void api.post("/api/mobile/livechat/auth/logout").catch(() => {});
+    if (Platform.OS === "android") {
+      BackHandler.exitApp();
+    } else {
+      router.replace("/login");
     }
   };
 
@@ -716,13 +738,14 @@ export default function LiveChatScreen() {
 
   const toggleMute = async () => {
     const conversationId = selectedConversation;
-    if (!conversationId) return;
+    if (!conversationId || !canUseLivechat()) return;
     const current = conversationsRef.current.find((c) => c.id === conversationId);
     const nextMuted = !current?.muted;
     try {
       await api.patch(`/api/mobile/livechat/conversations/${conversationId}`, {
         muted: nextMuted,
       });
+      if (!canUseLivechat()) return;
       if (nextMuted) {
         await clearLivechatConversationBubble(conversationId);
       }
@@ -731,6 +754,7 @@ export default function LiveChatScreen() {
         prev.map((c) => (c.id === conversationId ? { ...c, muted: nextMuted } : c)),
       );
     } catch (error: any) {
+      if (!canUseLivechat()) return;
       Alert.alert("Error", error.response?.data?.error || "Failed to update mute");
     }
   };
