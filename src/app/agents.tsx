@@ -1,8 +1,11 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, FlatList, ActivityIndicator } from "react-native";
+import React, { useEffect, useState } from "react";
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, FlatList, ActivityIndicator, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import api from "../lib/api";
+import { mutateCached } from "../lib/data/cache";
+import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
+import { useCachedResource } from "../lib/data/useCachedResource";
 
 interface Agent {
   id: number;
@@ -13,26 +16,32 @@ interface Agent {
 }
 
 export default function AgentsScreen() {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const fetchAgents = async (): Promise<Agent[]> => {
+    const response = await api.get("/api/mobile/livechat/agents");
+    return Array.isArray(response.data) ? response.data : [];
+  };
+
+  const { data, isLoading, isRefreshing, error, refresh } = useCachedResource<Agent[]>(
+    CACHE_KEYS.agents,
+    fetchAgents,
+    { ttlMs: CACHE_TTL.agents },
+  );
+  const agents = data ?? [];
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [adding, setAdding] = useState(false);
 
-  const fetchAgents = async () => {
-    try {
-      const response = await api.get("/api/mobile/livechat/agents");
-      setAgents(response.data);
-    } catch (error: any) {
-      Alert.alert("Error", error.response?.data?.error || "Failed to fetch agents");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchAgents();
-  }, []);
+    if (error) Alert.alert("Error", "Failed to fetch agents");
+  }, [error]);
+
+  const updateAgents = (updater: (current: Agent[]) => Agent[]) => {
+    mutateCached<Agent[]>(
+      CACHE_KEYS.agents,
+      (current) => updater(current ?? []),
+      CACHE_TTL.agents,
+    );
+  };
 
   const addAgent = async () => {
     if (!name.trim()) {
@@ -42,7 +51,7 @@ export default function AgentsScreen() {
     setAdding(true);
     try {
       const response = await api.post("/api/mobile/livechat/agents", { name: name.trim(), email: email.trim() || null });
-      setAgents([...agents, response.data]);
+      updateAgents((current) => [...current, response.data as Agent]);
       setName("");
       setEmail("");
       Alert.alert("Success", "Agent added successfully");
@@ -57,7 +66,9 @@ export default function AgentsScreen() {
     const newStatus = agent.status === "online" ? "offline" : "online";
     try {
       const response = await api.patch(`/api/mobile/livechat/agents/${agent.id}`, { status: newStatus });
-      setAgents(agents.map((a) => (a.id === agent.id ? response.data : a)));
+      updateAgents((current) =>
+        current.map((a) => (a.id === agent.id ? (response.data as Agent) : a)),
+      );
     } catch (error: any) {
       Alert.alert("Error", error.response?.data?.error || "Failed to update status");
     }
@@ -72,7 +83,7 @@ export default function AgentsScreen() {
         onPress: async () => {
           try {
             await api.delete(`/api/mobile/livechat/agents/${agent.id}`);
-            setAgents(agents.filter((a) => a.id !== agent.id));
+            updateAgents((current) => current.filter((a) => a.id !== agent.id));
           } catch (error: any) {
             Alert.alert("Error", error.response?.data?.error || "Failed to delete agent");
           }
@@ -93,7 +104,9 @@ export default function AgentsScreen() {
             if (!newName?.trim()) return;
             try {
               const response = await api.patch(`/api/mobile/livechat/agents/${agent.id}`, { name: newName.trim() });
-              setAgents(agents.map((a) => (a.id === agent.id ? response.data : a)));
+              updateAgents((current) =>
+                current.map((a) => (a.id === agent.id ? (response.data as Agent) : a)),
+              );
             } catch (error: any) {
               Alert.alert("Error", error.response?.data?.error || "Failed to update agent");
             }
@@ -105,7 +118,7 @@ export default function AgentsScreen() {
     );
   };
 
-  if (loading) {
+  if (isLoading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#2563eb" />
@@ -120,7 +133,11 @@ export default function AgentsScreen() {
           <Text style={styles.backText}>←</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Agents</Text>
-        <View style={styles.headerButton} />
+        {isRefreshing ? (
+          <ActivityIndicator size="small" color="#fff" />
+        ) : (
+          <View style={styles.headerButton} />
+        )}
       </View>
 
       <View style={styles.addSection}>
@@ -148,6 +165,13 @@ export default function AgentsScreen() {
         data={agents}
         keyExtractor={(item) => item.id.toString()}
         contentContainerStyle={styles.listContainer}
+        refreshing={isRefreshing}
+        onRefresh={refresh}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={7}
+        updateCellsBatchingPeriod={50}
+        removeClippedSubviews={Platform.OS === "android"}
         renderItem={({ item }) => (
           <View style={styles.agentRow}>
             <View style={styles.agentInfo}>

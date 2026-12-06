@@ -14,10 +14,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import api from "../lib/api";
+import { invalidateCached, readCached } from "../lib/data/cache";
+import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
+import { useCachedResource } from "../lib/data/useCachedResource";
+import { fetchLivechatAuth, type AuthMeResponse } from "../lib/livechat/auth";
 
 export default function AccountSettingsScreen() {
-  const [user, setUser] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedAccount = readCached<AuthMeResponse>(CACHE_KEYS.account)?.value;
+  const [user, setUser] = useState<any>(cachedAccount?.user ?? null);
+  const [username, setUsername] = useState(cachedAccount?.user?.username ?? "");
   
   // Email change
   const [currentPasswordEmail, setCurrentPasswordEmail] = useState("");
@@ -35,26 +40,32 @@ export default function AccountSettingsScreen() {
   const [passwordLoading, setPasswordLoading] = useState(false);
   
   // Username change
-  const [username, setUsername] = useState("");
   const [currentPasswordUsername, setCurrentPasswordUsername] = useState("");
   const [usernameLoading, setUsernameLoading] = useState(false);
 
-  useEffect(() => {
-    fetchUser();
-  }, []);
+  const { data, isLoading, isRefreshing, error, refresh } = useCachedResource<AuthMeResponse>(
+    CACHE_KEYS.account,
+    fetchLivechatAuth,
+    { ttlMs: CACHE_TTL.account },
+  );
 
-  const fetchUser = async () => {
-    try {
-      const res = await api.get("/api/mobile/livechat/auth/me");
-      setUser(res.data.user);
-      setUsername(res.data.user.username);
-    } catch (error: any) {
-      Alert.alert("Error", "Failed to fetch user");
-      if (router.canGoBack()) router.back(); else router.replace("/");
-    } finally {
-      setLoading(false);
+  const [usernameDirty, setUsernameDirty] = useState(false);
+  const [syncedData, setSyncedData] = useState<AuthMeResponse | undefined>(data);
+  if (data !== syncedData) {
+    setSyncedData(data);
+    if (data?.user) {
+      setUser(data.user);
+      if (!usernameDirty) setUsername(data.user.username);
     }
-  };
+  }
+
+  useEffect(() => {
+    if (!error) return;
+    if (data?.user) return;
+    Alert.alert("Error", "Failed to fetch user");
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
+  }, [data, error]);
 
   const requestEmailChange = async () => {
     if (!currentPasswordEmail || !newEmail) {
@@ -84,7 +95,10 @@ export default function AccountSettingsScreen() {
     setEmailLoading(true);
     try {
       const res = await api.post("/api/mobile/livechat/auth/verify-email-change", { code: emailCode });
-      setUser({ ...user, email: res.data.email });
+      setUser((prev: any) => ({ ...prev, email: res.data.email }));
+      invalidateCached(CACHE_KEYS.account);
+      invalidateCached(CACHE_KEYS.auth);
+      void refresh();
       setEmailStep("form");
       setCurrentPasswordEmail("");
       setNewEmail("");
@@ -163,7 +177,11 @@ export default function AccountSettingsScreen() {
         username,
         currentPassword: currentPasswordUsername,
       });
-      setUser({ ...user, username: res.data.username });
+      setUser((prev: any) => ({ ...prev, username: res.data.username }));
+      setUsernameDirty(false);
+      invalidateCached(CACHE_KEYS.account);
+      invalidateCached(CACHE_KEYS.auth);
+      void refresh();
       setCurrentPasswordUsername("");
       Alert.alert("Success", "Username updated successfully");
     } catch (error: any) {
@@ -173,7 +191,7 @@ export default function AccountSettingsScreen() {
     }
   };
 
-  if (loading) {
+  if (isLoading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#2563eb" />
@@ -188,7 +206,13 @@ export default function AccountSettingsScreen() {
           <Text style={styles.backText}>←</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Account Settings</Text>
-        <View style={styles.headerButton} />
+        {isRefreshing ? (
+          <View style={styles.headerButton}>
+            <ActivityIndicator size="small" color="#fff" />
+          </View>
+        ) : (
+          <View style={styles.headerButton} />
+        )}
       </View>
 
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -209,7 +233,10 @@ export default function AccountSettingsScreen() {
             <TextInput
               style={styles.input}
               value={username}
-              onChangeText={setUsername}
+              onChangeText={(text) => {
+                setUsernameDirty(true);
+                setUsername(text);
+              }}
               placeholder="New username"
               autoCapitalize="none"
             />

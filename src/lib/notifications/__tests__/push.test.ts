@@ -53,6 +53,7 @@ import {
 } from "../livechatBubbles";
 import { consumePendingConversationId } from "../pendingConversation";
 import {
+  __resetPushRegistrationStateForTests,
   configureNotifications,
   getNotificationPermission,
   handleLivechatDeepLink,
@@ -84,6 +85,7 @@ const constants = Constants as unknown as { expoConfig: unknown; easConfig: unkn
 
 beforeEach(() => {
   jest.clearAllMocks();
+  __resetPushRegistrationStateForTests();
   setPushAuthEnabled(true);
   consumePendingConversationId();
   constants.expoConfig = { extra: { eas: { projectId: "test-project-id" } } };
@@ -224,6 +226,169 @@ describe("registerForPushIfPermitted", () => {
     await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
     expect(requestPermissions).not.toHaveBeenCalled();
     expect(getToken).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("push registration deduplication", () => {
+  it("shares one registration request for concurrent callers", async () => {
+    let resolvePost!: (value: { data: { ok: boolean } }) => void;
+    post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }) as never,
+    );
+
+    const first = registerForPushIfPermitted();
+    const second = registerForPushIfPermitted();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(post).toHaveBeenCalledTimes(1);
+    resolvePost({ data: { ok: true } });
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      "ExponentPushToken[unit]",
+      "ExponentPushToken[unit]",
+    ]);
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips registering the same token twice", async () => {
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    post.mockClear();
+    getToken.mockClear();
+
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("stops retrying after 401 until auth is enabled again", async () => {
+    post.mockRejectedValueOnce({ response: { status: 401 } });
+
+    await expect(registerForPushIfPermitted()).resolves.toBeNull();
+    await expect(registerForPushIfPermitted()).resolves.toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+
+    setPushAuthEnabled(true);
+
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not store a token after logout during an in-flight registration", async () => {
+    let resolvePost!: (value: { data: { ok: boolean } }) => void;
+    post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }) as never,
+    );
+
+    const pending = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await unregisterForPushNotifications();
+    setItem.mockClear();
+    post.mockClear();
+
+    resolvePost({ data: { ok: true } });
+    await expect(pending).resolves.toBeNull();
+    expect(setItem).not.toHaveBeenCalled();
+
+    setPushAuthEnabled(true);
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-registers the same token after disable and re-enable", async () => {
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    post.mockClear();
+
+    setPushAuthEnabled(false);
+    setPushAuthEnabled(true);
+
+    await expect(registerForPushNotifications()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith("/api/mobile/livechat/push/register", {
+      token: "ExponentPushToken[unit]",
+      platform: "ios",
+    });
+  });
+
+  it("ignores a stale 401 from a previous auth session", async () => {
+    let rejectOld!: (reason?: unknown) => void;
+    let resolveNew!: (value: { data: { ok: boolean } }) => void;
+    post
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOld = reject;
+          }) as never,
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNew = resolve;
+          }) as never,
+      );
+
+    const oldRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    setPushAuthEnabled(false);
+    setPushAuthEnabled(true);
+    const newRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    rejectOld({ response: { status: 401 } });
+    await expect(oldRegistration).resolves.toBeNull();
+
+    resolveNew({ data: { ok: true } });
+    await expect(newRegistration).resolves.toBe("ExponentPushToken[unit]");
+
+    post.mockClear();
+    await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("does not let a stale setItem clobber a new session token", async () => {
+    let resolveOldSetItem!: () => void;
+    getToken
+      .mockResolvedValueOnce({ data: "old-token" } as never)
+      .mockResolvedValueOnce({ data: "new-token" } as never);
+    setItem
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveOldSetItem = resolve;
+          }) as never,
+      )
+      .mockResolvedValue(undefined as never);
+
+    const oldRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenLastCalledWith("kmcq_expo_push_token", "old-token");
+
+    const logout = unregisterForPushNotifications();
+    setPushAuthEnabled(true);
+    const newRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    resolveOldSetItem();
+    await expect(oldRegistration).resolves.toBeNull();
+    await logout;
+    await expect(newRegistration).resolves.toBe("new-token");
+
+    expect(setItem.mock.calls.map((call) => call[1])).toEqual(["old-token", "new-token"]);
+    const newWriteOrder = setItem.mock.invocationCallOrder[1];
+    expect(deleteItem).toHaveBeenCalled();
+    deleteItem.mock.invocationCallOrder.forEach((order) => {
+      expect(order).toBeLessThan(newWriteOrder);
+    });
   });
 });
 
