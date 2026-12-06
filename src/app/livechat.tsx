@@ -26,11 +26,16 @@ import {
   unregisterForPushNotifications,
 } from "../lib/notifications/push";
 import { clearLivechatConversationBubble } from "../lib/notifications/livechatBubbles";
-import { clearAllCached, readCached, setCached } from "../lib/data/cache";
+import { clearAllCached, mutateCached, readCached, setCached } from "../lib/data/cache";
 import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
 import { usePolling } from "../lib/data/usePolling";
 import { checkLivechatAuth } from "../lib/livechat/auth";
 import { mergeServerMessages, type LivechatMessage } from "../lib/livechat/replyOptimistic";
+import {
+  appendOptimisticReply,
+  reconcileOptimisticReply,
+  rollbackOptimisticReply,
+} from "../lib/data/../livechat/replyOptimistic";
 
 type Message = LivechatMessage;
 
@@ -441,29 +446,95 @@ export default function LiveChatScreen() {
   }, [selectedConversation]);
 
   const handleSendMessage = async () => {
+    const body = newMessage.trim();
     const conversationId = selectedConversation;
-    if (!newMessage.trim() || !conversationId || sending) return;
+    if (!body || !conversationId || sending) return;
     if (agents.length === 0) {
       Alert.alert("Error", "No agents available");
       return;
     }
 
+    const temporaryId = -Date.now();
+    const optimistic: Message = {
+      id: temporaryId,
+      sender: "agent",
+      body,
+      createdAt: new Date().toISOString(),
+      pending: true,
+    };
+    const messageKey = CACHE_KEYS.messages(conversationId);
+
+    setNewMessage("");
     setSending(true);
     sendingRef.current = true;
+    if (selectedConversationRef.current === conversationId) {
+      setMessages((current) => appendOptimisticReply(current, optimistic));
+    }
+    mutateCached<Message[]>(
+      messageKey,
+      (current) => appendOptimisticReply(current ?? [], optimistic),
+      CACHE_TTL.messages,
+    );
+
     try {
-      await api.post(`/api/mobile/livechat/conversations/${conversationId}/reply`, {
-        body: newMessage,
-        agentId: agents[0].id,
-        clientNonce: Math.random().toString(36).substring(2, 15),
-      });
-      setNewMessage("");
-      await loadMessages(conversationId);
-      loadConversations();
+      const response = await api.post(
+        `/api/mobile/livechat/conversations/${conversationId}/reply`,
+        {
+          body,
+          agentId: agents[0].id,
+          clientNonce: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        },
+      );
+      if (!mountedRef.current) return;
+      const saved = response.data as Message;
+
+      if (selectedConversationRef.current === conversationId) {
+        setMessages((current) => reconcileOptimisticReply(current, temporaryId, saved));
+      }
+      mutateCached<Message[]>(
+        messageKey,
+        (current) => {
+          const reconciled = reconcileOptimisticReply(current ?? [], temporaryId, saved);
+          return reconciled.some((message) => message.id === saved.id)
+            ? reconciled
+            : [...reconciled, saved];
+        },
+        CACHE_TTL.messages,
+      );
+      conversationsVersionRef.current += 1;
+      updateConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId
+            ? {
+                ...c,
+                lastMessageId: saved.id,
+                lastMessagePreview: saved.body,
+                lastMessageSender: "agent",
+                unreadCount: 0,
+              }
+            : c,
+        ),
+      );
+      void loadConversations();
     } catch (error: any) {
+      if (!mountedRef.current) return;
+      if (selectedConversationRef.current === conversationId) {
+        setMessages((current) => rollbackOptimisticReply(current, temporaryId));
+        setNewMessage((current) => (current.length === 0 ? body : current));
+      }
+      mutateCached<Message[]>(
+        messageKey,
+        (current) => rollbackOptimisticReply(current ?? [], temporaryId),
+        CACHE_TTL.messages,
+      );
       Alert.alert("Error", error.response?.data?.error || "Failed to send message");
     } finally {
-      sendingRef.current = false;
-      setSending(false);
+      if (mountedRef.current) {
+        sendingRef.current = false;
+        setSending(false);
+      } else {
+        sendingRef.current = false;
+      }
     }
   };
 
@@ -724,12 +795,23 @@ export default function LiveChatScreen() {
           contentContainerStyle={styles.messagesList}
           onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
           renderItem={({ item }) => (
-            <View style={[styles.messageBubble, item.sender === "agent" ? styles.agentMessage : styles.visitorMessage]}>
+            <View
+              style={[
+                styles.messageBubble,
+                item.sender === "agent" ? styles.agentMessage : styles.visitorMessage,
+                item.pending && styles.pendingMessage,
+              ]}
+            >
               <Text style={[styles.messageText, item.sender === "agent" ? styles.agentMessageText : styles.visitorMessageText]}>
                 {item.body}
               </Text>
               <Text style={[styles.messageTime, item.sender === "agent" ? styles.agentMessageTime : styles.visitorMessageTime]}>
-                {new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                {item.pending
+                  ? "Sending..."
+                  : new Date(item.createdAt).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
               </Text>
             </View>
           )}
@@ -813,6 +895,7 @@ const styles = StyleSheet.create({
   emptyText: { color: "#666", fontSize: 16 },
   messagesList: { padding: 12 },
   messageBubble: { maxWidth: "80%", padding: 10, borderRadius: 12, marginBottom: 8 },
+  pendingMessage: { opacity: 0.7 },
   agentMessage: { alignSelf: "flex-end", backgroundColor: "#2563eb" },
   visitorMessage: { alignSelf: "flex-start", backgroundColor: "#e5e7eb" },
   messageText: { fontSize: 15 },
