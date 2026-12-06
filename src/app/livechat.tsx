@@ -129,6 +129,8 @@ export default function LiveChatScreen() {
   const [menuVisible, setMenuVisible] = useState(false);
   const flatListRef = useRef<FlatList>(null);
   const lastMessageCountRef = useRef(0);
+  const scrollToEndRequestedRef = useRef(false);
+  const handleConversationPressRef = useRef<(item: Conversation) => void>(() => {});
   const lastMessageIdRef = useRef<number>(0);
   const firstConversationLoadRef = useRef(true);
   const firstMessageLoadRef = useRef(true);
@@ -490,6 +492,7 @@ export default function LiveChatScreen() {
 
   useEffect(() => {
     if (messages.length > lastMessageCountRef.current) {
+      scrollToEndRequestedRef.current = true;
       flatListRef.current?.scrollToEnd({ animated: true });
     }
     lastMessageCountRef.current = messages.length;
@@ -696,6 +699,15 @@ export default function LiveChatScreen() {
     }
   };
 
+  useEffect(() => {
+    handleConversationPressRef.current = handleConversationPress;
+  });
+
+  const handleConversationPressStable = useCallback(
+    (item: Conversation) => handleConversationPressRef.current(item),
+    [],
+  );
+
   const toggleMute = async () => {
     const conversationId = selectedConversation;
     if (!conversationId) return;
@@ -787,7 +799,7 @@ export default function LiveChatScreen() {
             data={conversations}
             keyExtractor={(item) => item.id.toString()}
             renderItem={({ item }) => (
-              <ConversationRow item={item} onPress={handleConversationPress} />
+              <ConversationRow item={item} onPress={handleConversationPressStable} />
             )}
             initialNumToRender={12}
             maxToRenderPerBatch={12}
@@ -873,6 +885,12 @@ export default function LiveChatScreen() {
           data={messages}
           keyExtractor={(item) => item.id.toString()}
           contentContainerStyle={styles.messagesList}
+          onContentSizeChange={() => {
+            if (scrollToEndRequestedRef.current) {
+              scrollToEndRequestedRef.current = false;
+              flatListRef.current?.scrollToEnd({ animated: true });
+            }
+          }}
           renderItem={({ item }) => <MessageBubble item={item} />}
           initialNumToRender={20}
           maxToRenderPerBatch={20}
