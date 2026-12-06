@@ -40,6 +40,74 @@ import {
 
 type Message = LivechatMessage;
 
+const ConversationRow = React.memo(
+  function ConversationRow({
+    item,
+    onPress,
+  }: {
+    item: Conversation;
+    onPress: (item: Conversation) => void;
+  }) {
+    return (
+      <TouchableOpacity style={styles.conversationItem} onPress={() => onPress(item)}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.conversationName}>{item.visitorName || "Unknown User"}</Text>
+          {item.visitorEmail ? (
+            <Text style={styles.conversationEmail}>{item.visitorEmail}</Text>
+          ) : null}
+          {item.status === "closed" ? <Text style={styles.closedText}>Closed</Text> : null}
+          {item.muted ? <Text style={styles.mutedText}>Muted</Text> : null}
+        </View>
+        <View style={styles.conversationMeta}>
+          {(item.unreadCount ?? 0) > 0 ? (
+            <View style={styles.unreadBadge}>
+              <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
+            </View>
+          ) : null}
+        </View>
+      </TouchableOpacity>
+    );
+  },
+  (previous, next) => previous.item === next.item,
+);
+
+const MessageBubble = React.memo(
+  function MessageBubble({ item }: { item: Message }) {
+    return (
+      <View
+        style={[
+          styles.messageBubble,
+          item.sender === "agent" ? styles.agentMessage : styles.visitorMessage,
+          item.pending && styles.pendingMessage,
+        ]}
+      >
+        <Text
+          style={[
+            styles.messageText,
+            item.sender === "agent" ? styles.agentMessageText : styles.visitorMessageText,
+          ]}
+        >
+          {item.body}
+        </Text>
+        <Text
+          style={[
+            styles.messageTime,
+            item.sender === "agent" ? styles.agentMessageTime : styles.visitorMessageTime,
+          ]}
+        >
+          {item.pending
+            ? "Sending..."
+            : new Date(item.createdAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+        </Text>
+      </View>
+    );
+  },
+  (previous, next) => previous.item === next.item,
+);
+
 export default function LiveChatScreen() {
   const insets = useSafeAreaInsets();
   const [conversations, setConversations] = useState<Conversation[]>(
@@ -617,6 +685,17 @@ export default function LiveChatScreen() {
     }
   };
 
+  const handleConversationPress = (item: Conversation) => {
+    if (item.status === "closed") {
+      Alert.alert("Closed Conversation", "Do you want to reopen this conversation?", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Reopen", onPress: () => reopenConversation(item.id) },
+      ]);
+    } else {
+      void handleSelectConversation(item.id);
+    }
+  };
+
   const toggleMute = async () => {
     const conversationId = selectedConversation;
     if (!conversationId) return;
@@ -708,34 +787,17 @@ export default function LiveChatScreen() {
             data={conversations}
             keyExtractor={(item) => item.id.toString()}
             renderItem={({ item }) => (
-              <TouchableOpacity
-                style={styles.conversationItem}
-                onPress={() => {
-                  if (item.status === "closed") {
-                    Alert.alert("Closed Conversation", "Do you want to reopen this conversation?", [
-                      { text: "Cancel", style: "cancel" },
-                      { text: "Reopen", onPress: () => reopenConversation(item.id) },
-                    ]);
-                  } else {
-                    handleSelectConversation(item.id);
-                  }
-                }}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.conversationName}>{item.visitorName || "Unknown User"}</Text>
-                  {item.visitorEmail ? <Text style={styles.conversationEmail}>{item.visitorEmail}</Text> : null}
-                  {item.status === "closed" ? <Text style={styles.closedText}>Closed</Text> : null}
-                  {item.muted ? <Text style={styles.mutedText}>Muted</Text> : null}
-                </View>
-                <View style={styles.conversationMeta}>
-                  {(item.unreadCount ?? 0) > 0 ? (
-                    <View style={styles.unreadBadge}>
-                      <Text style={styles.unreadBadgeText}>{item.unreadCount}</Text>
-                    </View>
-                  ) : null}
-                </View>
-              </TouchableOpacity>
+              <ConversationRow item={item} onPress={handleConversationPress} />
             )}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+            updateCellsBatchingPeriod={50}
+            removeClippedSubviews={Platform.OS === "android"}
+            refreshing={refreshing}
+            onRefresh={() => {
+              void Promise.all([loadConversations(), loadAgents()]);
+            }}
           />
         )}
 
@@ -811,28 +873,12 @@ export default function LiveChatScreen() {
           data={messages}
           keyExtractor={(item) => item.id.toString()}
           contentContainerStyle={styles.messagesList}
-          onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-          renderItem={({ item }) => (
-            <View
-              style={[
-                styles.messageBubble,
-                item.sender === "agent" ? styles.agentMessage : styles.visitorMessage,
-                item.pending && styles.pendingMessage,
-              ]}
-            >
-              <Text style={[styles.messageText, item.sender === "agent" ? styles.agentMessageText : styles.visitorMessageText]}>
-                {item.body}
-              </Text>
-              <Text style={[styles.messageTime, item.sender === "agent" ? styles.agentMessageTime : styles.visitorMessageTime]}>
-                {item.pending
-                  ? "Sending..."
-                  : new Date(item.createdAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-              </Text>
-            </View>
-          )}
+          renderItem={({ item }) => <MessageBubble item={item} />}
+          initialNumToRender={20}
+          maxToRenderPerBatch={20}
+          windowSize={9}
+          updateCellsBatchingPeriod={50}
+          removeClippedSubviews={Platform.OS === "android"}
         />
         <View style={[styles.inputContainer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
           <TextInput
