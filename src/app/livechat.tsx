@@ -30,12 +30,13 @@ import { clearAllCached, mutateCached, readCached, setCached } from "../lib/data
 import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
 import { usePolling } from "../lib/data/usePolling";
 import { checkLivechatAuth } from "../lib/livechat/auth";
-import { mergeServerMessages, type LivechatMessage } from "../lib/livechat/replyOptimistic";
 import {
   appendOptimisticReply,
+  mergeServerMessages,
   reconcileOptimisticReply,
   rollbackOptimisticReply,
-} from "../lib/data/../livechat/replyOptimistic";
+  type LivechatMessage,
+} from "../lib/livechat/replyOptimistic";
 
 type Message = LivechatMessage;
 
@@ -74,7 +75,15 @@ export default function LiveChatScreen() {
   const pendingLoadsRef = useRef(0);
   const sendingRef = useRef(false);
   const seenMessageIdRef = useRef<Map<number, number>>(new Map());
+  const optimisticIdRef = useRef(-1);
   const params = useLocalSearchParams<{ conversationId?: string }>();
+
+  const invalidateMessageLoad = (conversationId: number) => {
+    messageRequestTokenRef.current.set(
+      conversationId,
+      (messageRequestTokenRef.current.get(conversationId) ?? 0) + 1,
+    );
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -448,13 +457,13 @@ export default function LiveChatScreen() {
   const handleSendMessage = async () => {
     const body = newMessage.trim();
     const conversationId = selectedConversation;
-    if (!body || !conversationId || sending) return;
+    if (!body || !conversationId || sending || sendingRef.current) return;
     if (agents.length === 0) {
       Alert.alert("Error", "No agents available");
       return;
     }
 
-    const temporaryId = -Date.now();
+    const temporaryId = optimisticIdRef.current--;
     const optimistic: Message = {
       id: temporaryId,
       sender: "agent",
@@ -465,8 +474,9 @@ export default function LiveChatScreen() {
     const messageKey = CACHE_KEYS.messages(conversationId);
 
     setNewMessage("");
-    setSending(true);
     sendingRef.current = true;
+    setSending(true);
+    invalidateMessageLoad(conversationId);
     if (selectedConversationRef.current === conversationId) {
       setMessages((current) => appendOptimisticReply(current, optimistic));
     }
@@ -485,22 +495,30 @@ export default function LiveChatScreen() {
           clientNonce: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
         },
       );
+      const raw = (response.data as any)?.message ?? response.data;
+      const id = typeof raw?.id === "number" && Number.isFinite(raw.id) ? raw.id : null;
+      const savedBody = typeof raw?.body === "string" ? raw.body : null;
+      const createdAt =
+        typeof raw?.createdAt === "string" && raw.createdAt.length > 0
+          ? raw.createdAt
+          : optimistic.createdAt;
+      const sender = typeof raw?.sender === "string" && raw.sender.length > 0 ? raw.sender : "agent";
+      if (id === null || savedBody === null) {
+        throw new Error("Malformed reply response");
+      }
+      const saved: Message = { id, body: savedBody, createdAt, sender, pending: false };
+
+      invalidateMessageLoad(conversationId);
+      mutateCached<Message[]>(
+        messageKey,
+        (current) => reconcileOptimisticReply(current ?? [], temporaryId, saved),
+        CACHE_TTL.messages,
+      );
       if (!mountedRef.current) return;
-      const saved = response.data as Message;
 
       if (selectedConversationRef.current === conversationId) {
         setMessages((current) => reconcileOptimisticReply(current, temporaryId, saved));
       }
-      mutateCached<Message[]>(
-        messageKey,
-        (current) => {
-          const reconciled = reconcileOptimisticReply(current ?? [], temporaryId, saved);
-          return reconciled.some((message) => message.id === saved.id)
-            ? reconciled
-            : [...reconciled, saved];
-        },
-        CACHE_TTL.messages,
-      );
       conversationsVersionRef.current += 1;
       updateConversations((prev) =>
         prev.map((c) =>
@@ -517,23 +535,23 @@ export default function LiveChatScreen() {
       );
       void loadConversations();
     } catch (error: any) {
-      if (!mountedRef.current) return;
-      if (selectedConversationRef.current === conversationId) {
-        setMessages((current) => rollbackOptimisticReply(current, temporaryId));
-        setNewMessage((current) => (current.length === 0 ? body : current));
-      }
+      invalidateMessageLoad(conversationId);
       mutateCached<Message[]>(
         messageKey,
         (current) => rollbackOptimisticReply(current ?? [], temporaryId),
         CACHE_TTL.messages,
       );
+      if (!mountedRef.current) return;
+
+      if (selectedConversationRef.current === conversationId) {
+        setMessages((current) => rollbackOptimisticReply(current, temporaryId));
+        setNewMessage((current) => (current.length === 0 ? body : current));
+      }
       Alert.alert("Error", error.response?.data?.error || "Failed to send message");
     } finally {
+      sendingRef.current = false;
       if (mountedRef.current) {
-        sendingRef.current = false;
         setSending(false);
-      } else {
-        sendingRef.current = false;
       }
     }
   };
