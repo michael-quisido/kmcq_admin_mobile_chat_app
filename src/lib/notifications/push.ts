@@ -25,6 +25,13 @@ let pushAuthEnabled = false;
 let pushAuthRejected = false;
 let registrationInFlight: Promise<string | null> | null = null;
 let registeredToken: string | null = null;
+let secureStoreQueue: Promise<void> = Promise.resolve();
+
+function enqueueSecureStore<T>(operation: () => Promise<T>): Promise<T> {
+  const result = secureStoreQueue.catch(() => undefined).then(operation);
+  secureStoreQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 export function setPushAuthEnabled(enabled: boolean): void {
   if (pushAuthEnabled !== enabled) {
@@ -45,6 +52,7 @@ export function __resetPushRegistrationStateForTests(): void {
   pushAuthRejected = false;
   registrationInFlight = null;
   registeredToken = null;
+  secureStoreQueue = Promise.resolve();
 }
 
 function getProjectId(): string | null {
@@ -136,15 +144,12 @@ async function performDeviceTokenRegistration(registrationEpoch: number): Promis
         platform: Platform.OS === "android" ? "android" : "ios",
       });
       if (registrationEpoch !== authEpoch || !pushAuthEnabled) return null;
-      await SecureStore.setItemAsync(PUSH_TOKEN_KEY, token);
-      if (registrationEpoch !== authEpoch || !pushAuthEnabled) {
-        try {
-          await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
-        } catch {
-          // Best effort cleanup for a stale session.
-        }
-        return null;
-      }
+      const stored = await enqueueSecureStore(async () => {
+        if (registrationEpoch !== authEpoch || !pushAuthEnabled) return false;
+        await SecureStore.setItemAsync(PUSH_TOKEN_KEY, token);
+        return registrationEpoch === authEpoch && pushAuthEnabled;
+      });
+      if (!stored) return null;
       registeredToken = token;
     } catch (err: any) {
       const status = err?.response?.status;
@@ -177,6 +182,21 @@ export async function registerForPushIfPermitted(): Promise<string | null> {
 export async function unregisterForPushNotifications(explicitToken?: string): Promise<void> {
   setPushAuthEnabled(false);
   pushAuthRejected = false;
+
+  const tokenToUnregister = await enqueueSecureStore(async () => {
+    let token = explicitToken ?? null;
+    try {
+      if (!token) token = await SecureStore.getItemAsync(PUSH_TOKEN_KEY);
+    } finally {
+      try {
+        await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
+      } catch {
+        // Never block logout on local token cleanup.
+      }
+    }
+    return token;
+  }).catch(() => explicitToken ?? null);
+
   try {
     await clearAllLivechatBubbles();
   } catch {
@@ -184,15 +204,12 @@ export async function unregisterForPushNotifications(explicitToken?: string): Pr
   }
 
   try {
-    const token = explicitToken ?? (await SecureStore.getItemAsync(PUSH_TOKEN_KEY));
-    if (!token) return;
-
+    if (!tokenToUnregister) return;
     try {
-      await api.post("/api/mobile/livechat/push/unregister", { token });
+      await api.post("/api/mobile/livechat/push/unregister", { token: tokenToUnregister });
     } catch {
       // Best effort. The server prunes tokens Expo reports as unregistered.
     }
-    await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
   } catch {
     // Never block logout on push cleanup.
   }

@@ -353,6 +353,43 @@ describe("push registration deduplication", () => {
     await expect(registerForPushIfPermitted()).resolves.toBe("ExponentPushToken[unit]");
     expect(post).not.toHaveBeenCalled();
   });
+
+  it("does not let a stale setItem clobber a new session token", async () => {
+    let resolveOldSetItem!: () => void;
+    getToken
+      .mockResolvedValueOnce({ data: "old-token" } as never)
+      .mockResolvedValueOnce({ data: "new-token" } as never);
+    setItem
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveOldSetItem = resolve;
+          }) as never,
+      )
+      .mockResolvedValue(undefined as never);
+
+    const oldRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenLastCalledWith("kmcq_expo_push_token", "old-token");
+
+    const logout = unregisterForPushNotifications();
+    setPushAuthEnabled(true);
+    const newRegistration = registerForPushIfPermitted();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    resolveOldSetItem();
+    await expect(oldRegistration).resolves.toBeNull();
+    await logout;
+    await expect(newRegistration).resolves.toBe("new-token");
+
+    expect(setItem.mock.calls.map((call) => call[1])).toEqual(["old-token", "new-token"]);
+    const newWriteOrder = setItem.mock.invocationCallOrder[1];
+    expect(deleteItem).toHaveBeenCalled();
+    deleteItem.mock.invocationCallOrder.forEach((order) => {
+      expect(order).toBeLessThan(newWriteOrder);
+    });
+  });
 });
 
 describe("unregisterForPushNotifications", () => {
