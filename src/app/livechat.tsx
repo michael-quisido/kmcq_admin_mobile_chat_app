@@ -26,36 +26,46 @@ import {
   unregisterForPushNotifications,
 } from "../lib/notifications/push";
 import { clearLivechatConversationBubble } from "../lib/notifications/livechatBubbles";
+import { clearAllCached, readCached, setCached } from "../lib/data/cache";
+import { CACHE_KEYS, CACHE_TTL } from "../lib/data/cacheKeys";
+import { usePolling } from "../lib/data/usePolling";
+import { checkLivechatAuth } from "../lib/livechat/auth";
+import { mergeServerMessages, type LivechatMessage } from "../lib/livechat/replyOptimistic";
 
-interface Message {
-  id: number;
-  sender: string;
-  body: string;
-  createdAt: string;
-}
+type Message = LivechatMessage;
 
 export default function LiveChatScreen() {
   const insets = useSafeAreaInsets();
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>(
+    () => readCached<Conversation[]>(CACHE_KEYS.conversations)?.value ?? [],
+  );
   const [selectedConversation, setSelectedConversation] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(
+    () => !readCached<Conversation[]>(CACHE_KEYS.conversations),
+  );
+  const [refreshing, setRefreshing] = useState(false);
   const [conversationsError, setConversationsError] = useState(false);
   const [authOk, setAuthOk] = useState(false);
   const [sending, setSending] = useState(false);
-  const [agents, setAgents] = useState<any[]>([]);
+  const [agents, setAgents] = useState<any[]>(
+    () => readCached<any[]>(CACHE_KEYS.agents)?.value ?? [],
+  );
   const [menuVisible, setMenuVisible] = useState(false);
   const flatListRef = useRef<FlatList>(null);
+  const lastMessageCountRef = useRef(0);
   const lastMessageIdRef = useRef<number>(0);
   const firstConversationLoadRef = useRef(true);
   const firstMessageLoadRef = useRef(true);
   const conversationsRef = useRef<Conversation[]>([]);
   const selectedConversationRef = useRef<number | null>(null);
   const handledParamRef = useRef<string | null>(null);
-  const pushRegistrationAttemptedRef = useRef(false);
-  const inFlightRef = useRef({ conversations: false, agents: false, messages: false });
-  const retryTimeoutsRef = useRef<{ conversations?: any; agents?: any }>({});
+  const inFlightRef = useRef({ conversations: false, agents: false });
+  const messagesInFlightRef = useRef<Set<number>>(new Set());
+  const messageRequestTokenRef = useRef<Map<number, number>>(new Map());
+  const pendingLoadsRef = useRef(0);
+  const sendingRef = useRef(false);
   const seenMessageIdRef = useRef<Map<number, number>>(new Map());
   const params = useLocalSearchParams<{ conversationId?: string }>();
 
@@ -78,152 +88,98 @@ export default function LiveChatScreen() {
     }, [params.conversationId, loading, authOk]),
   );
 
-  const scheduleRetry = (key: "conversations" | "agents", fn: () => Promise<void>) => {
-    if (retryTimeoutsRef.current[key]) return;
-    retryTimeoutsRef.current[key] = setTimeout(async () => {
-      retryTimeoutsRef.current[key] = undefined;
-      try {
-        await fn();
-      } catch {
-        scheduleRetry(key, fn);
-      }
-    }, 3000);
+  const beginBackgroundLoad = () => {
+    pendingLoadsRef.current += 1;
+    setRefreshing(true);
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    const init = async () => {
-      setLoading(true);
-      try {
-        await checkAuth();
-        await Promise.allSettled([loadConversations(), loadAgents()]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    void init();
-    const loadingGuard = setTimeout(() => {
-      if (!cancelled) setLoading(false);
-    }, 12000);
-    const interval = setInterval(() => {
-      loadConversations();
-      loadAgents();
-    }, 5000);
-    const appStateSub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") {
-        firstConversationLoadRef.current = true;
-        firstMessageLoadRef.current = true;
-        pushRegistrationAttemptedRef.current = false;
-        void (async () => {
-          await checkAuth().catch(() => {});
-          await Promise.allSettled([loadConversations(), loadAgents()]);
-          if (selectedConversationRef.current) {
-            await loadMessages(selectedConversationRef.current).catch(() => {});
-          }
-        })();
-      }
+  const endBackgroundLoad = () => {
+    pendingLoadsRef.current = Math.max(0, pendingLoadsRef.current - 1);
+    if (pendingLoadsRef.current === 0) setRefreshing(false);
+  };
+
+  const updateConversations = (updater: (current: Conversation[]) => Conversation[]) => {
+    setConversations((current) => {
+      const next = updater(current);
+      setCached(CACHE_KEYS.conversations, next, CACHE_TTL.conversations);
+      return next;
     });
-    return () => {
-      cancelled = true;
-      clearTimeout(loadingGuard);
-      clearInterval(interval);
-      appStateSub.remove();
-      if (retryTimeoutsRef.current.conversations) clearTimeout(retryTimeoutsRef.current.conversations);
-      if (retryTimeoutsRef.current.agents) clearTimeout(retryTimeoutsRef.current.agents);
-    };
-  }, []);
+  };
 
-  useEffect(() => {
-    conversationsRef.current = conversations;
-  }, [conversations]);
-
-  useEffect(() => {
-    selectedConversationRef.current = selectedConversation;
-    if (selectedConversation) {
-      const opened = conversationsRef.current.find((c) => c.id === selectedConversation);
-      if (opened) {
-        seenMessageIdRef.current.set(selectedConversation, opened.lastMessageId ?? 0);
-      }
-      setConversations((prev) =>
-        prev.map((c) => (c.id === selectedConversation ? { ...c, unreadCount: 0 } : c)),
-      );
-      lastMessageIdRef.current = 0;
-      firstMessageLoadRef.current = true;
-      loadMessages(selectedConversation);
-      const interval = setInterval(() => {
-        if (selectedConversationRef.current) {
-          loadMessages(selectedConversationRef.current);
-        }
-      }, 2000);
-      return () => clearInterval(interval);
-    } else {
-      lastMessageIdRef.current = 0;
-      firstMessageLoadRef.current = true;
-    }
-  }, [selectedConversation]);
+  const handleAuthFailure = () => {
+    setAuthOk(false);
+    setPushAuthEnabled(false);
+    clearAllCached();
+    router.replace("/login");
+  };
 
   const checkAuth = async () => {
     try {
-      await api.get("/api/mobile/livechat/auth/me");
+      await checkLivechatAuth();
       setAuthOk(true);
       setPushAuthEnabled(true);
-      if (!pushRegistrationAttemptedRef.current) {
-        pushRegistrationAttemptedRef.current = true;
-        void registerForPushIfPermitted();
-      }
+      void registerForPushIfPermitted();
       return true;
     } catch (error: any) {
-      setAuthOk(false);
-      setPushAuthEnabled(false);
       const status = error?.response?.status;
       if (status === 401 || status === 403) {
-        router.replace("/login");
+        handleAuthFailure();
         return false;
       }
+
+      const cachedAuth = readCached(CACHE_KEYS.auth);
+      if (cachedAuth) {
+        setAuthOk(true);
+        setPushAuthEnabled(true);
+        void registerForPushIfPermitted();
+        return true;
+      }
+
+      setAuthOk(false);
+      setPushAuthEnabled(false);
       return false;
     }
   };
 
-  const loadAgents = async () => {
-    if (inFlightRef.current.agents) return;
+  const loadAgents = async (): Promise<boolean> => {
+    if (inFlightRef.current.agents) return true;
     inFlightRef.current.agents = true;
+    beginBackgroundLoad();
+
     try {
       const res = await api.get("/api/mobile/livechat/agents");
-      setAgents(Array.isArray(res.data) ? res.data : []);
-      if (retryTimeoutsRef.current.agents) {
-        clearTimeout(retryTimeoutsRef.current.agents);
-        retryTimeoutsRef.current.agents = undefined;
-      }
+      const next = Array.isArray(res.data) ? res.data : [];
+      setAgents(next);
+      setCached(CACHE_KEYS.agents, next, CACHE_TTL.agents);
+      return true;
     } catch (error: any) {
       const status = error?.response?.status;
-      if (status === 401 || status === 403) {
-        router.replace("/login");
-        return;
-      }
-      scheduleRetry("agents", loadAgents);
+      if (status === 401 || status === 403) handleAuthFailure();
+      return false;
     } finally {
       inFlightRef.current.agents = false;
+      endBackgroundLoad();
     }
   };
 
-  const loadConversations = async () => {
-    if (inFlightRef.current.conversations) return;
+  const loadConversations = async (): Promise<boolean> => {
+    if (inFlightRef.current.conversations) return true;
     inFlightRef.current.conversations = true;
+    beginBackgroundLoad();
+
     try {
       const result = await fetchConversations();
       if (result.status === "unauthorized") {
-        router.replace("/login");
-        return;
+        handleAuthFailure();
+        return false;
       }
       if (result.status === "error") {
         setConversationsError(true);
-        return;
+        return false;
       }
+
       setConversationsError(false);
-      if (retryTimeoutsRef.current.conversations) {
-        clearTimeout(retryTimeoutsRef.current.conversations);
-        retryTimeoutsRef.current.conversations = undefined;
-      }
+
       const convs = result.conversations.map((conv) => {
         const seen = seenMessageIdRef.current.get(conv.id);
         if (
@@ -234,13 +190,14 @@ export default function LiveChatScreen() {
         }
         return conv;
       });
+
       if (firstConversationLoadRef.current) {
         firstConversationLoadRef.current = false;
         for (const conv of result.conversations) {
-          const newest = conv.lastMessageId ?? 0;
-          seedConversation(conv.id, newest);
+          seedConversation(conv.id, conv.lastMessageId ?? 0);
         }
       }
+
       for (const conv of convs) {
         if (conv.lastMessageId != null) {
           notifyNewMessage({
@@ -251,23 +208,51 @@ export default function LiveChatScreen() {
           });
         }
       }
+
       setConversations(convs);
-    } catch (error) {
+      setCached(CACHE_KEYS.conversations, convs, CACHE_TTL.conversations);
+      return true;
+    } catch {
       setConversationsError(true);
+      return false;
     } finally {
       inFlightRef.current.conversations = false;
+      endBackgroundLoad();
     }
   };
 
-  const loadMessages = async (conversationId: number) => {
-    if (inFlightRef.current.messages) return;
-    inFlightRef.current.messages = true;
+  const loadMessages = async (conversationId: number): Promise<boolean> => {
+    if (messagesInFlightRef.current.has(conversationId)) return true;
+    messagesInFlightRef.current.add(conversationId);
+    const requestToken = (messageRequestTokenRef.current.get(conversationId) ?? 0) + 1;
+    messageRequestTokenRef.current.set(conversationId, requestToken);
+    beginBackgroundLoad();
+
     try {
       const res = await api.get(`/api/mobile/livechat/conversations/${conversationId}`);
       const data = res.data as any;
-      setMessages(Array.isArray(data.messages) ? data.messages : []);
+
+      if (messageRequestTokenRef.current.get(conversationId) !== requestToken) {
+        return true;
+      }
+
+      const isSelected = selectedConversationRef.current === conversationId;
+      const serverMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
+      const cachedMessages =
+        readCached<Message[]>(CACHE_KEYS.messages(conversationId))?.value ?? [];
+
+      setCached(
+        CACHE_KEYS.messages(conversationId),
+        mergeServerMessages(serverMessages, cachedMessages),
+        CACHE_TTL.messages,
+      );
+
+      if (isSelected) {
+        setMessages((current) => mergeServerMessages(serverMessages, current));
+      }
+
       if (data.status && data.status !== "open") {
-        setConversations((prev) => {
+        updateConversations((prev) => {
           const exists = prev.find((c) => c.id === conversationId);
           if (!exists) {
             return [
@@ -285,52 +270,165 @@ export default function LiveChatScreen() {
               },
             ];
           }
-          return prev.map((c) => (c.id === conversationId ? { ...c, ...data, unreadCount: 0 } : c));
+          return prev.map((c) =>
+            c.id === conversationId
+              ? { ...c, ...data, unreadCount: isSelected ? 0 : c.unreadCount ?? 0 }
+              : c,
+          );
         });
       }
-      const conversation = data as Conversation;
-      if (firstMessageLoadRef.current) {
-        firstMessageLoadRef.current = false;
-        lastMessageIdRef.current = conversation.lastMessageId ?? 0;
-        seenMessageIdRef.current.set(conversationId, lastMessageIdRef.current);
-      } else if (data.lastMessageId != null && data.lastMessageId > lastMessageIdRef.current) {
-        notifyNewMessage({
-          conversationId,
-          messageId: data.lastMessageId,
-          sender: data.lastMessageSender,
-          muted: data.muted,
-        });
-        lastMessageIdRef.current = data.lastMessageId;
-        seenMessageIdRef.current.set(conversationId, data.lastMessageId);
+
+      if (isSelected) {
+        const conversation = data as Conversation;
+        if (firstMessageLoadRef.current) {
+          firstMessageLoadRef.current = false;
+          lastMessageIdRef.current = conversation.lastMessageId ?? 0;
+          seenMessageIdRef.current.set(conversationId, lastMessageIdRef.current);
+        } else if (
+          data.lastMessageId != null &&
+          data.lastMessageId > lastMessageIdRef.current
+        ) {
+          notifyNewMessage({
+            conversationId,
+            messageId: data.lastMessageId,
+            sender: data.lastMessageSender,
+            muted: data.muted,
+          });
+          lastMessageIdRef.current = data.lastMessageId;
+          seenMessageIdRef.current.set(conversationId, data.lastMessageId);
+        }
+
+        updateConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId ? { ...c, ...data, unreadCount: 0 } : c,
+          ),
+        );
       }
-      setConversations((prev) => prev.map((c) => (c.id === conversationId ? { ...c, ...data, unreadCount: 0 } : c)));
-    } catch (error) {
-      // Ignore errors
+
+      return true;
+    } catch (error: any) {
+      const status = error?.response?.status;
+      if (status === 401 || status === 403) handleAuthFailure();
+      return false;
     } finally {
-      inFlightRef.current.messages = false;
+      messagesInFlightRef.current.delete(conversationId);
+      endBackgroundLoad();
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const init = async () => {
+      const authenticated = await checkAuth();
+      if (!cancelled && authenticated) {
+        await Promise.allSettled([loadConversations(), loadAgents()]);
+      }
+      if (!cancelled) setLoading(false);
+    };
+
+    void init();
+
+    const loadingGuard = setTimeout(() => {
+      if (!cancelled) setLoading(false);
+    }, 12000);
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") return;
+
+      void (async () => {
+        const authenticated = await checkAuth();
+        if (!authenticated) return;
+
+        const conversationsCache = readCached<Conversation[]>(CACHE_KEYS.conversations);
+        const agentsCache = readCached<any[]>(CACHE_KEYS.agents);
+
+        if (
+          !conversationsCache ||
+          conversationsCache.stale ||
+          !agentsCache ||
+          agentsCache.stale
+        ) {
+          await Promise.allSettled([loadConversations(), loadAgents()]);
+        }
+
+        const conversationId = selectedConversationRef.current;
+        if (conversationId) {
+          const messagesCache = readCached<Message[]>(CACHE_KEYS.messages(conversationId));
+          if (!messagesCache || messagesCache.stale) {
+            await loadMessages(conversationId).catch(() => {});
+          }
+        }
+      })();
+    });
+
+    return () => {
+      cancelled = true;
+      clearTimeout(loadingGuard);
+      appStateSub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    if (messages.length > lastMessageCountRef.current) {
+      flatListRef.current?.scrollToEnd({ animated: true });
+    }
+    lastMessageCountRef.current = messages.length;
+  }, [messages.length]);
+
+  useEffect(() => {
+    selectedConversationRef.current = selectedConversation;
+
+    if (selectedConversation) {
+      const opened = conversationsRef.current.find((c) => c.id === selectedConversation);
+      if (opened) {
+        seenMessageIdRef.current.set(selectedConversation, opened.lastMessageId ?? 0);
+      }
+
+      updateConversations((prev) =>
+        prev.map((c) => (c.id === selectedConversation ? { ...c, unreadCount: 0 } : c)),
+      );
+
+      const cachedMessages = readCached<Message[]>(
+        CACHE_KEYS.messages(selectedConversation),
+      )?.value;
+      setMessages(cachedMessages ?? []);
+      lastMessageIdRef.current = 0;
+      firstMessageLoadRef.current = true;
+      void loadMessages(selectedConversation);
+    } else {
+      lastMessageIdRef.current = 0;
+      firstMessageLoadRef.current = true;
+    }
+  }, [selectedConversation]);
+
   const handleSendMessage = async () => {
-    if (!newMessage.trim() || !selectedConversation || sending) return;
+    const conversationId = selectedConversation;
+    if (!newMessage.trim() || !conversationId || sending) return;
     if (agents.length === 0) {
       Alert.alert("Error", "No agents available");
       return;
     }
 
     setSending(true);
+    sendingRef.current = true;
     try {
-      await api.post(`/api/mobile/livechat/conversations/${selectedConversation}/reply`, {
+      await api.post(`/api/mobile/livechat/conversations/${conversationId}/reply`, {
         body: newMessage,
         agentId: agents[0].id,
         clientNonce: Math.random().toString(36).substring(2, 15),
       });
       setNewMessage("");
-      await loadMessages(selectedConversation);
+      await loadMessages(conversationId);
       loadConversations();
     } catch (error: any) {
       Alert.alert("Error", error.response?.data?.error || "Failed to send message");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -397,23 +495,49 @@ export default function LiveChatScreen() {
   };
 
   const toggleMute = async () => {
-    if (!selectedConversation) return;
-    const current = conversationsRef.current.find((c) => c.id === selectedConversation);
+    const conversationId = selectedConversation;
+    if (!conversationId) return;
+    const current = conversationsRef.current.find((c) => c.id === conversationId);
     const nextMuted = !current?.muted;
     try {
-      await api.patch(`/api/mobile/livechat/conversations/${selectedConversation}`, {
+      await api.patch(`/api/mobile/livechat/conversations/${conversationId}`, {
         muted: nextMuted,
       });
       if (nextMuted) {
-        await clearLivechatConversationBubble(selectedConversation);
+        await clearLivechatConversationBubble(conversationId);
       }
-      setConversations((prev) =>
-        prev.map((c) => (c.id === selectedConversation ? { ...c, muted: nextMuted } : c)),
+      updateConversations((prev) =>
+        prev.map((c) => (c.id === conversationId ? { ...c, muted: nextMuted } : c)),
       );
     } catch (error: any) {
       Alert.alert("Error", error.response?.data?.error || "Failed to update mute");
     }
   };
+
+  usePolling(
+    async () => {
+      if (!authOk) return true;
+      const [conversationsOk, agentsOk] = await Promise.all([
+        loadConversations(),
+        loadAgents(),
+      ]);
+      return conversationsOk && agentsOk;
+    },
+    { intervalMs: 15000, maxIntervalMs: 60000, enabled: authOk && !loading },
+  );
+
+  usePolling(
+    async () => {
+      const conversationId = selectedConversationRef.current;
+      if (!conversationId || sendingRef.current) return true;
+      return loadMessages(conversationId);
+    },
+    {
+      intervalMs: 5000,
+      maxIntervalMs: 60000,
+      enabled: authOk && selectedConversation !== null,
+    },
+  );
 
   if (loading) {
     return (
@@ -435,6 +559,9 @@ export default function LiveChatScreen() {
             <Text style={styles.logoutText}>Logout</Text>
           </TouchableOpacity>
         </View>
+        {refreshing ? (
+          <ActivityIndicator size="small" color="#2563eb" style={styles.refreshIndicator} />
+        ) : null}
         {conversationsError && conversations.length > 0 ? (
           <View style={styles.errorBanner}>
             <Text style={styles.errorBannerText}>Could not refresh conversations.</Text>
@@ -546,6 +673,10 @@ export default function LiveChatScreen() {
         </View>
       </View>
 
+      {refreshing ? (
+        <ActivityIndicator size="small" color="#2563eb" style={styles.refreshIndicator} />
+      ) : null}
+
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 52 : 0}
@@ -603,6 +734,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#040f2d",
   },
   headerButton: { minWidth: 44, alignItems: "center", justifyContent: "center" },
+  refreshIndicator: { paddingVertical: 6 },
   headerRight: { flexDirection: "row", alignItems: "center", minWidth: 44 },
   headerTitle: { color: "#fff", fontSize: 18, fontWeight: "600", flex: 1, textAlign: "center" },
   backText: { color: "#fff", fontSize: 24 },
