@@ -496,7 +496,7 @@ export default function LiveChatScreen() {
       flatListRef.current?.scrollToEnd({ animated: true });
     }
     lastMessageCountRef.current = messages.length;
-  }, [messages.length]);
+  }, [messages]);
 
   useEffect(() => {
     selectedConversationRef.current = selectedConversation;
@@ -512,6 +512,9 @@ export default function LiveChatScreen() {
         prev.map((c) => (c.id === selectedConversation ? { ...c, unreadCount: 0 } : c)),
       );
 
+      scrollToEndRequestedRef.current = false;
+      lastMessageCountRef.current = 0;
+
       const cachedMessages = readCached<Message[]>(
         CACHE_KEYS.messages(selectedConversation),
       )?.value;
@@ -520,6 +523,8 @@ export default function LiveChatScreen() {
       firstMessageLoadRef.current = true;
       void loadMessages(selectedConversation);
     } else {
+      scrollToEndRequestedRef.current = false;
+      lastMessageCountRef.current = 0;
       lastMessageIdRef.current = 0;
       firstMessageLoadRef.current = true;
     }
