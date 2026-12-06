@@ -83,6 +83,46 @@ describe("cache entries", () => {
 
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  it("evicts the oldest written entry when capacity is exceeded", () => {
+    for (let index = 0; index < 65; index += 1) {
+      setCached(`key:${index}`, index, 1_000);
+    }
+
+    expect(readCached("key:0")).toBeUndefined();
+    expect(readCached("key:1")?.value).toBe(1);
+    expect(readCached("key:64")?.value).toBe(64);
+  });
+
+  it("refreshes recency when an existing key is updated", () => {
+    for (let index = 0; index < 64; index += 1) {
+      setCached(`key:${index}`, index, 1_000);
+    }
+
+    setCached("key:0", "updated", 1_000);
+    setCached("key:64", 64, 1_000);
+
+    expect(readCached("key:0")?.value).toBe("updated");
+    expect(readCached("key:1")).toBeUndefined();
+    expect(readCached("key:64")?.value).toBe(64);
+  });
+
+  it("allows an evicted key to be written and fetched again", async () => {
+    for (let index = 0; index < 65; index += 1) {
+      setCached(`key:${index}`, index, 1_000);
+    }
+
+    expect(readCached("key:0")).toBeUndefined();
+
+    setCached("key:0", "rewritten", 1_000);
+    expect(readCached("key:0")?.value).toBe("rewritten");
+
+    const fetcher = jest.fn(async () => "refetched");
+    await expect(fetchCached("key:0", fetcher, { ttlMs: 1_000, force: true })).resolves.toBe(
+      "refetched",
+    );
+    expect(readCached("key:0")?.value).toBe("refetched");
+  });
 });
 
 describe("fetchCached", () => {

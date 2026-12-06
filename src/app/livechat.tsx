@@ -659,10 +659,17 @@ export default function LiveChatScreen() {
     setSelectedConversation(null);
     setMenuVisible(false);
     void unregisterForPushNotifications().catch(() => {});
-    void api.post("/api/mobile/livechat/auth/logout").catch(() => {});
+
+    const logoutRequest = api
+      .post("/api/mobile/livechat/auth/logout", undefined, { timeout: 3_000 })
+      .catch(() => {});
+
     if (Platform.OS === "android") {
-      BackHandler.exitApp();
+      void logoutRequest.finally(() => {
+        BackHandler.exitApp();
+      });
     } else {
+      void logoutRequest;
       router.replace("/login");
     }
   };

@@ -15,6 +15,8 @@ export type CachedFetchOptions = {
   force?: boolean;
 };
 
+const MAX_ENTRIES = 64;
+
 const entries = new Map<string, CachedEntry<unknown>>();
 const inFlight = new Map<string, Promise<unknown>>();
 const listeners = new Map<string, Set<() => void>>();
@@ -27,6 +29,17 @@ function notify(key: string): void {
 
 function bumpVersion(key: string): void {
   versions.set(key, (versions.get(key) ?? 0) + 1);
+}
+
+function evictIfNeeded(): void {
+  while (entries.size > MAX_ENTRIES) {
+    const oldestKey = entries.keys().next().value as string | undefined;
+    if (!oldestKey) return;
+    bumpVersion(oldestKey);
+    entries.delete(oldestKey);
+    inFlight.delete(oldestKey);
+    notify(oldestKey);
+  }
 }
 
 export function readCached<T>(key: string): CacheSnapshot<T> | undefined {
@@ -42,7 +55,9 @@ export function readCached<T>(key: string): CacheSnapshot<T> | undefined {
 
 export function setCached<T>(key: string, value: T, ttlMs: number): void {
   bumpVersion(key);
+  if (entries.has(key)) entries.delete(key);
   entries.set(key, { value, updatedAt: Date.now(), ttlMs });
+  evictIfNeeded();
   notify(key);
 }
 

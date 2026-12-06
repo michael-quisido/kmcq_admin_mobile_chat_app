@@ -4,6 +4,7 @@ import { View, ActivityIndicator } from "react-native";
 import { clearAllCached, readCached } from "../lib/data/cache";
 import { CACHE_KEYS } from "../lib/data/cacheKeys";
 import { checkLivechatAuth } from "../lib/livechat/auth";
+import { resolveStartupAuthFailure } from "../lib/livechat/startupAuth";
 import { setPushAuthEnabled } from "../lib/notifications/push";
 import { routeAfterAuthentication } from "../lib/notifications/authRouting";
 
@@ -18,7 +19,7 @@ export default function Index() {
         if (cancelled) return;
         const status = error?.response?.status;
         const hasCachedAuth = Boolean(readCached(CACHE_KEYS.auth));
-        if (status === 401 || status === 403 || !hasCachedAuth) {
+        if (resolveStartupAuthFailure(status, hasCachedAuth) === "login") {
           setPushAuthEnabled(false);
           clearAllCached();
           router.replace("/login");
