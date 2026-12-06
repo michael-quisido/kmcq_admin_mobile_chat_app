@@ -16,6 +16,7 @@ export type CachedFetchOptions = {
 };
 
 const MAX_ENTRIES = 64;
+const MESSAGE_KEY_PREFIX = "livechat:messages:";
 
 const entries = new Map<string, CachedEntry<unknown>>();
 const inFlight = new Map<string, Promise<unknown>>();
@@ -31,14 +32,25 @@ function bumpVersion(key: string): void {
   versions.set(key, (versions.get(key) ?? 0) + 1);
 }
 
+function isEvictableMessageKey(key: string): boolean {
+  return key.startsWith(MESSAGE_KEY_PREFIX);
+}
+
 function evictIfNeeded(): void {
   while (entries.size > MAX_ENTRIES) {
-    const oldestKey = entries.keys().next().value as string | undefined;
-    if (!oldestKey) return;
-    bumpVersion(oldestKey);
-    entries.delete(oldestKey);
-    inFlight.delete(oldestKey);
-    notify(oldestKey);
+    let oldestMessageKey: string | undefined;
+    for (const key of entries.keys()) {
+      if (!isEvictableMessageKey(key)) continue;
+      oldestMessageKey = key;
+      break;
+    }
+
+    if (!oldestMessageKey) return;
+
+    bumpVersion(oldestMessageKey);
+    entries.delete(oldestMessageKey);
+    inFlight.delete(oldestMessageKey);
+    notify(oldestMessageKey);
   }
 }
 
