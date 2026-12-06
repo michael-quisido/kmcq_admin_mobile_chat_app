@@ -236,11 +236,7 @@ export default function LiveChatScreen() {
         return true;
       }
 
-      authenticatedRef.current = false;
-      setAuthOk(false);
-      setPushAuthEnabled(false);
-      clearAllCached();
-      router.replace("/login");
+      handleAuthFailure();
       return false;
     }
   };
@@ -679,7 +675,7 @@ export default function LiveChatScreen() {
   };
 
   const closeConversation = async () => {
-    if (!selectedConversation) return;
+    if (!selectedConversation || !canUseLivechat()) return;
     const conversationId = selectedConversation;
     Alert.alert("Close Conversation", "Are you sure you want to close this conversation?", [
       { text: "Cancel", style: "cancel" },
@@ -687,15 +683,19 @@ export default function LiveChatScreen() {
         text: "Close",
         style: "destructive",
         onPress: async () => {
+          if (!canUseLivechat()) return;
           try {
             await api.patch(`/api/mobile/livechat/conversations/${conversationId}`, {
               status: "closed",
             });
+            if (!canUseLivechat()) return;
             await clearLivechatConversationBubble(conversationId);
+            if (!canUseLivechat()) return;
             setSelectedConversation(null);
-            loadConversations();
+            void loadConversations();
             Alert.alert("Success", "Conversation closed");
           } catch (error: any) {
+            if (!canUseLivechat()) return;
             Alert.alert("Error", error.response?.data?.error || "Failed to close conversation");
           }
         },
@@ -704,14 +704,19 @@ export default function LiveChatScreen() {
   };
 
   const reopenConversation = async (conversationId: number) => {
+    if (!canUseLivechat()) return;
     try {
       await api.patch(`/api/mobile/livechat/conversations/${conversationId}`, {
         status: "open",
       });
+      if (!canUseLivechat()) return;
       await loadConversations();
-      handleSelectConversation(conversationId);
+      if (!canUseLivechat()) return;
+      await handleSelectConversation(conversationId);
+      if (!canUseLivechat()) return;
       Alert.alert("Success", "Conversation reopened");
     } catch (error: any) {
+      if (!canUseLivechat()) return;
       Alert.alert("Error", error.response?.data?.error || "Failed to reopen conversation");
     }
   };

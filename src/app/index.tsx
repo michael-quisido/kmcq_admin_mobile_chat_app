@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { router } from "expo-router";
 import { View, ActivityIndicator } from "react-native";
-import { clearAllCached } from "../lib/data/cache";
+import { clearAllCached, readCached } from "../lib/data/cache";
+import { CACHE_KEYS } from "../lib/data/cacheKeys";
 import { checkLivechatAuth } from "../lib/livechat/auth";
 import { setPushAuthEnabled } from "../lib/notifications/push";
 import { routeAfterAuthentication } from "../lib/notifications/authRouting";
@@ -13,11 +14,18 @@ export default function Index() {
     const checkAuth = async () => {
       try {
         await checkLivechatAuth();
-      } catch {
+      } catch (error: any) {
         if (cancelled) return;
-        setPushAuthEnabled(false);
-        clearAllCached();
-        router.replace("/login");
+        const status = error?.response?.status;
+        const hasCachedAuth = Boolean(readCached(CACHE_KEYS.auth));
+        if (status === 401 || status === 403 || !hasCachedAuth) {
+          setPushAuthEnabled(false);
+          clearAllCached();
+          router.replace("/login");
+          return;
+        }
+
+        routeAfterAuthentication();
         return;
       }
 
