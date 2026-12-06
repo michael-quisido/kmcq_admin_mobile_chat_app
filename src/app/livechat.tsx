@@ -640,6 +640,7 @@ export default function LiveChatScreen() {
     clearPendingConversationId();
     try {
       await api.post("/api/mobile/livechat/auth/logout");
+      clearAllCached();
       if (Platform.OS === "android") {
         BackHandler.exitApp();
       }

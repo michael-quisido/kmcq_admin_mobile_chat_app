@@ -1,24 +1,37 @@
 import { useEffect } from "react";
 import { router } from "expo-router";
-import api from "../lib/api";
 import { View, ActivityIndicator } from "react-native";
+import { clearAllCached } from "../lib/data/cache";
+import { checkLivechatAuth } from "../lib/livechat/auth";
 import { routeAfterAuthentication } from "../lib/notifications/authRouting";
 
 export default function Index() {
   useEffect(() => {
-    checkAuth();
+    let cancelled = false;
+
+    const checkAuth = async () => {
+      try {
+        await checkLivechatAuth();
+      } catch (error: any) {
+        if (cancelled) return;
+        const status = error?.response?.status;
+        if (status === 401 || status === 403) {
+          clearAllCached();
+        }
+        router.replace("/login");
+        return;
+      }
+
+      if (cancelled) return;
+      routeAfterAuthentication();
+    };
+
+    void checkAuth();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
-
-  const checkAuth = async () => {
-    try {
-      await api.get("/api/mobile/livechat/auth/me");
-    } catch {
-      router.replace("/login");
-      return;
-    }
-
-    routeAfterAuthentication();
-  };
 
   return (
     <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#040f2d" }}>
