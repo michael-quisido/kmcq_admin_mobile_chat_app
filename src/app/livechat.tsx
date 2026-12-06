@@ -61,6 +61,8 @@ export default function LiveChatScreen() {
   const conversationsRef = useRef<Conversation[]>([]);
   const selectedConversationRef = useRef<number | null>(null);
   const handledParamRef = useRef<string | null>(null);
+  const conversationsVersionRef = useRef(0);
+  const mountedRef = useRef(true);
   const inFlightRef = useRef({ conversations: false, agents: false });
   const messagesInFlightRef = useRef<Set<number>>(new Set());
   const messageRequestTokenRef = useRef<Map<number, number>>(new Map());
@@ -89,16 +91,19 @@ export default function LiveChatScreen() {
   );
 
   const beginBackgroundLoad = () => {
+    if (!mountedRef.current) return;
     pendingLoadsRef.current += 1;
     setRefreshing(true);
   };
 
   const endBackgroundLoad = () => {
+    if (!mountedRef.current) return;
     pendingLoadsRef.current = Math.max(0, pendingLoadsRef.current - 1);
     if (pendingLoadsRef.current === 0) setRefreshing(false);
   };
 
   const updateConversations = (updater: (current: Conversation[]) => Conversation[]) => {
+    if (!mountedRef.current) return;
     setConversations((current) => {
       const next = updater(current);
       setCached(CACHE_KEYS.conversations, next, CACHE_TTL.conversations);
@@ -107,6 +112,7 @@ export default function LiveChatScreen() {
   };
 
   const handleAuthFailure = () => {
+    if (!mountedRef.current) return;
     setAuthOk(false);
     setPushAuthEnabled(false);
     clearAllCached();
@@ -116,11 +122,13 @@ export default function LiveChatScreen() {
   const checkAuth = async () => {
     try {
       await checkLivechatAuth();
+      if (!mountedRef.current) return false;
       setAuthOk(true);
       setPushAuthEnabled(true);
       void registerForPushIfPermitted();
       return true;
     } catch (error: any) {
+      if (!mountedRef.current) return false;
       const status = error?.response?.status;
       if (status === 401 || status === 403) {
         handleAuthFailure();
@@ -137,6 +145,7 @@ export default function LiveChatScreen() {
 
       setAuthOk(false);
       setPushAuthEnabled(false);
+      router.replace("/login");
       return false;
     }
   };
@@ -148,6 +157,7 @@ export default function LiveChatScreen() {
 
     try {
       const res = await api.get("/api/mobile/livechat/agents");
+      if (!mountedRef.current) return false;
       const next = Array.isArray(res.data) ? res.data : [];
       setAgents(next);
       setCached(CACHE_KEYS.agents, next, CACHE_TTL.agents);
@@ -169,6 +179,7 @@ export default function LiveChatScreen() {
 
     try {
       const result = await fetchConversations();
+      if (!mountedRef.current) return false;
       if (result.status === "unauthorized") {
         handleAuthFailure();
         return false;
@@ -211,8 +222,10 @@ export default function LiveChatScreen() {
 
       setConversations(convs);
       setCached(CACHE_KEYS.conversations, convs, CACHE_TTL.conversations);
+      conversationsVersionRef.current += 1;
       return true;
     } catch {
+      if (!mountedRef.current) return false;
       setConversationsError(true);
       return false;
     } finally {
@@ -226,10 +239,12 @@ export default function LiveChatScreen() {
     messagesInFlightRef.current.add(conversationId);
     const requestToken = (messageRequestTokenRef.current.get(conversationId) ?? 0) + 1;
     messageRequestTokenRef.current.set(conversationId, requestToken);
+    const conversationsVersion = conversationsVersionRef.current;
     beginBackgroundLoad();
 
     try {
       const res = await api.get(`/api/mobile/livechat/conversations/${conversationId}`);
+      if (!mountedRef.current) return false;
       const data = res.data as any;
 
       if (messageRequestTokenRef.current.get(conversationId) !== requestToken) {
@@ -237,6 +252,7 @@ export default function LiveChatScreen() {
       }
 
       const isSelected = selectedConversationRef.current === conversationId;
+      const conversationsStale = conversationsVersionRef.current !== conversationsVersion;
       const serverMessages = Array.isArray(data.messages) ? (data.messages as Message[]) : [];
       const cachedMessages =
         readCached<Message[]>(CACHE_KEYS.messages(conversationId))?.value ?? [];
@@ -251,7 +267,7 @@ export default function LiveChatScreen() {
         setMessages((current) => mergeServerMessages(serverMessages, current));
       }
 
-      if (data.status && data.status !== "open") {
+      if (!conversationsStale && data.status && data.status !== "open") {
         updateConversations((prev) => {
           const exists = prev.find((c) => c.id === conversationId);
           if (!exists) {
@@ -279,34 +295,43 @@ export default function LiveChatScreen() {
       }
 
       if (isSelected) {
-        const conversation = data as Conversation;
-        if (firstMessageLoadRef.current) {
-          firstMessageLoadRef.current = false;
-          lastMessageIdRef.current = conversation.lastMessageId ?? 0;
-          seenMessageIdRef.current.set(conversationId, lastMessageIdRef.current);
-        } else if (
-          data.lastMessageId != null &&
-          data.lastMessageId > lastMessageIdRef.current
-        ) {
-          notifyNewMessage({
-            conversationId,
-            messageId: data.lastMessageId,
-            sender: data.lastMessageSender,
-            muted: data.muted,
-          });
-          lastMessageIdRef.current = data.lastMessageId;
-          seenMessageIdRef.current.set(conversationId, data.lastMessageId);
-        }
+        if (conversationsStale) {
+          updateConversations((prev) =>
+            prev.map((c) =>
+              c.id === conversationId ? { ...c, unreadCount: 0 } : c,
+            ),
+          );
+        } else {
+          const conversation = data as Conversation;
+          if (firstMessageLoadRef.current) {
+            firstMessageLoadRef.current = false;
+            lastMessageIdRef.current = conversation.lastMessageId ?? 0;
+            seenMessageIdRef.current.set(conversationId, lastMessageIdRef.current);
+          } else if (
+            data.lastMessageId != null &&
+            data.lastMessageId > lastMessageIdRef.current
+          ) {
+            notifyNewMessage({
+              conversationId,
+              messageId: data.lastMessageId,
+              sender: data.lastMessageSender,
+              muted: data.muted,
+            });
+            lastMessageIdRef.current = data.lastMessageId;
+            seenMessageIdRef.current.set(conversationId, data.lastMessageId);
+          }
 
-        updateConversations((prev) =>
-          prev.map((c) =>
-            c.id === conversationId ? { ...c, ...data, unreadCount: 0 } : c,
-          ),
-        );
+          updateConversations((prev) =>
+            prev.map((c) =>
+              c.id === conversationId ? { ...c, ...data, unreadCount: 0 } : c,
+            ),
+          );
+        }
       }
 
       return true;
     } catch (error: any) {
+      if (!mountedRef.current) return false;
       const status = error?.response?.status;
       if (status === 401 || status === 403) handleAuthFailure();
       return false;
@@ -315,6 +340,13 @@ export default function LiveChatScreen() {
       endBackgroundLoad();
     }
   };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -338,7 +370,7 @@ export default function LiveChatScreen() {
 
       void (async () => {
         const authenticated = await checkAuth();
-        if (!authenticated) return;
+        if (!mountedRef.current || !authenticated) return;
 
         const conversationsCache = readCached<Conversation[]>(CACHE_KEYS.conversations);
         const agentsCache = readCached<any[]>(CACHE_KEYS.agents);
@@ -350,6 +382,7 @@ export default function LiveChatScreen() {
           agentsCache.stale
         ) {
           await Promise.allSettled([loadConversations(), loadAgents()]);
+          if (!mountedRef.current) return;
         }
 
         const conversationId = selectedConversationRef.current;
@@ -389,6 +422,7 @@ export default function LiveChatScreen() {
         seenMessageIdRef.current.set(selectedConversation, opened.lastMessageId ?? 0);
       }
 
+      conversationsVersionRef.current += 1;
       updateConversations((prev) =>
         prev.map((c) => (c.id === selectedConversation ? { ...c, unreadCount: 0 } : c)),
       );
@@ -506,6 +540,7 @@ export default function LiveChatScreen() {
       if (nextMuted) {
         await clearLivechatConversationBubble(conversationId);
       }
+      conversationsVersionRef.current += 1;
       updateConversations((prev) =>
         prev.map((c) => (c.id === conversationId ? { ...c, muted: nextMuted } : c)),
       );
